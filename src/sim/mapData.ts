@@ -1,0 +1,2112 @@
+// Exact spatial blueprint for "ISLAND DISTRICT 1 & 2: DENSE URBAN ROAD NETWORK"
+// Map coordinates on the blueprint run from [-1000, +1000] on X (West->East) and Z (North->South).
+// Center (0, 0) is the Central Reliquary Roundabout.
+// World scale: 1 blueprint unit = 0.72 meters => ~1.44 km x 1.44 km island world.
+
+export const MAP_SCALE = 0.72;
+export const MAP_HALF_EXTENT = 1000 * MAP_SCALE; // 720m
+
+export const m2w = (v: number): number => v * MAP_SCALE;
+export const w2m = (v: number): number => v / MAP_SCALE;
+
+export interface Vec2 {
+  x: number;
+  z: number;
+}
+
+export interface RoadSegment {
+  id: string;
+  name?: string;
+  cyrillicName?: string;
+  points: Vec2[]; // world meters
+  width: number;  // total width in meters
+  kind: 'avenue' | 'street' | 'coastal' | 'bridge' | 'ramp' | 'roundabout';
+  icyBias?: number;
+}
+
+export type BuildingStyle =
+  | 'commercial_brick'
+  | 'commercial_ochre'
+  | 'commercial_mint'
+  | 'commercial_burgundy'
+  | 'commercial_cream'
+  | 'commercial_slate'
+  | 'brick_apt_red'
+  | 'brick_apt_terracotta'
+  | 'brick_apt_dark'
+  | 'panelka_grey'
+  | 'panelka_sand'
+  | 'panelka_teal'
+  | 'panelka_rose'
+  | 'panelka_cobalt'
+  | 'military_bunker'
+  | 'prison_block'
+  | 'industrial_warehouse'
+  | 'dock_shed'
+  | 'industrial_concrete';
+
+export type VenueKind =
+  | 'none'
+  | 'casino'
+  | 'arcade'
+  | 'computer_library'
+  | 'nightlife'
+  | 'pharmacy';
+
+export interface BuildingSpec {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  rotY: number;
+  style: BuildingStyle;
+  roofKind: 'flat' | 'mansard' | 'gabled' | 'spire';
+  hasStorefront?: boolean;
+  venue: VenueKind;
+  neonColor?: string;
+  seed: number;
+}
+
+export interface ColliderBox {
+  cx: number;
+  cz: number;
+  hx: number;
+  hz: number;
+  cos: number;
+  sin: number;
+  radius: number;
+}
+
+export interface MetroStationSpec {
+  id: string;
+  name: string;
+  cyrillic: string;
+  x: number;
+  z: number;
+  trackY: number;
+}
+
+export interface BusStopSpec {
+  id: string;
+  name: string;
+  cyrillic: string;
+  routes: string;
+  x: number;
+  z: number;
+  rotY: number;
+}
+
+export interface SignalIntersectionSpec {
+  id: string;
+  streetNS: string;
+  streetEW: string;
+  x: number;
+  z: number;
+  halfSpanNS: number;
+  halfSpanEW: number;
+  phaseOffset: number;
+}
+
+export interface DistrictSignSpec {
+  x: number;
+  z: number;
+  rotY: number;
+  titleCyr: string;
+  titleEng: string;
+  subText: string;
+  accent: string;
+  kind: 'district' | 'metro_dir' | 'bus_dir' | 'highway';
+}
+
+export interface LandmarkPoint {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  spawnHeading: number;
+}
+
+export interface BillboardSpec {
+  x: number;
+  z: number;
+  rotY: number;
+  height: number;
+  width: number;
+  variant: number;
+}
+
+export interface PedestrianZoneSpec {
+  id: string;
+  locationName: string;
+  x: number;
+  z: number;
+  radius: number;
+  count: number;
+  isWorkerZone?: boolean;
+  isGuardZone?: boolean;
+}
+
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Island shoreline polygon in blueprint coordinates [-1000..1000]
+const ISLAND_POLY_MAP: [number, number][] = [
+  [-835, -250],
+  [-775, -525],
+  [-650, -695],
+  [-465, -805],
+  [-245, -870],
+  [-40, -860],
+  [95, -900],
+  [275, -860],
+  [455, -785],
+  [655, -800],
+  [805, -665],
+  [865, -425],
+  [875, -160],
+  [855, 85],
+  [820, 315],
+  [865, 515],
+  [795, 660],
+  [655, 770],
+  [445, 820],
+  [215, 830],
+  [120, 745],
+  [-60, 775],
+  [-245, 790],
+  [-465, 755],
+  [-645, 710],
+  [-735, 565],
+  [-815, 385],
+  [-885, 160],
+  [-880, -40],
+];
+
+const MAINLAND_POLY_MAP: [number, number][] = [
+  [-1020, 620],
+  [-740, 760],
+  [-610, 920],
+  [-610, 1040],
+  [-1040, 1040],
+];
+
+export const ISLAND_POLY: Vec2[] = ISLAND_POLY_MAP.map(([x, z]) => ({
+  x: m2w(x),
+  z: m2w(z),
+}));
+
+export const MAINLAND_POLY: Vec2[] = MAINLAND_POLY_MAP.map(([x, z]) => ({
+  x: m2w(x),
+  z: m2w(z),
+}));
+
+function pointInPolygon(x: number, z: number, poly: Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const zi = poly[i].z;
+    const xj = poly[j].x;
+    const zj = poly[j].z;
+    const intersect =
+      zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function distToPolygonEdge(x: number, z: number, poly: Vec2[]): number {
+  let minD2 = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const ax = poly[j].x;
+    const az = poly[j].z;
+    const bx = poly[i].x;
+    const bz = poly[i].z;
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len2 = dx * dx + dz * dz + 1e-9;
+    let t = ((x - ax) * dx + (z - az) * dz) / len2;
+    t = Math.max(0, Math.min(1, t));
+    const px = ax + t * dx;
+    const pz = az + t * dz;
+    const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (d2 < minD2) minD2 = d2;
+  }
+  return Math.sqrt(minD2);
+}
+
+export function signedLandDistance(x: number, z: number): number {
+  const inIsland = pointInPolygon(x, z, ISLAND_POLY);
+  const dIsland = distToPolygonEdge(x, z, ISLAND_POLY);
+  const sIsland = inIsland ? dIsland : -dIsland;
+
+  const inMain = pointInPolygon(x, z, MAINLAND_POLY);
+  const dMain = distToPolygonEdge(x, z, MAINLAND_POLY);
+  const sMain = inMain ? dMain : -dMain;
+
+  return Math.max(sIsland, sMain);
+}
+
+function pts(coords: [number, number][]): Vec2[] {
+  return coords.map(([x, z]) => ({ x: m2w(x), z: m2w(z) }));
+}
+
+function circlePts(cx: number, cz: number, r: number, segments = 48): Vec2[] {
+  const arr: Vec2[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    arr.push({ x: m2w(cx + Math.cos(a) * r), z: m2w(cz + Math.sin(a) * r) });
+  }
+  return arr;
+}
+
+export const ROUNDABOUT_RADIUS = m2w(82); // ~59m centerline radius
+export const ROUNDABOUT_WIDTH = 26.5;
+
+export interface SecondaryRoundaboutSpec {
+  id: string;
+  name: string;
+  cyrillic: string;
+  mx: number;
+  mz: number;
+  x: number;
+  z: number;
+  rMap: number;
+  radius: number;
+  width: number;
+}
+
+export const SECONDARY_ROUNDABOUTS: SecondaryRoundaboutSpec[] = [
+  {
+    id: 'west_garrison_roundabout',
+    name: 'West Garrison Roundabout',
+    cyrillic: 'ГАРНИЗОННОЕ КОЛЬЦО',
+    mx: -430,
+    mz: 290,
+    x: m2w(-430),
+    z: m2w(290),
+    rMap: 56,
+    radius: m2w(56),
+    width: 22.5,
+  },
+  {
+    id: 'ne_sector_roundabout',
+    name: 'NE Sector 2 Roundabout',
+    cyrillic: 'СЕВЕРО-ВОСТОЧНОЕ КОЛЬЦО',
+    mx: 575,
+    mz: -420,
+    x: m2w(575),
+    z: m2w(-420),
+    rMap: 54,
+    radius: m2w(54),
+    width: 22.0,
+  },
+  {
+    id: 'reinstach_roundabout',
+    name: 'Reinstach South Roundabout',
+    cyrillic: 'КОЛЬЦО РЕЙНШТАХ',
+    mx: -135,
+    mz: 455,
+    x: m2w(-135),
+    z: m2w(455),
+    rMap: 56,
+    radius: m2w(56),
+    width: 22.0,
+  },
+  {
+    id: 'railyard_roundabout',
+    name: 'Depot-4 Harbor Roundabout',
+    cyrillic: 'ПОРТОВОЕ КОЛЬЦО ДЕПО-4',
+    mx: 475,
+    mz: 290,
+    x: m2w(475),
+    z: m2w(290),
+    rMap: 48,
+    radius: m2w(48),
+    width: 22.0,
+  },
+  {
+    id: 'mainland_roundabout',
+    name: 'Mainland Bridge Turnaround',
+    cyrillic: 'МАТЕРИКОВОЕ КОЛЬЦО',
+    mx: -835,
+    mz: 888,
+    x: m2w(-835),
+    z: m2w(888),
+    rMap: 34,
+    radius: m2w(34),
+    width: 19.0,
+  },
+];
+
+// Construct the exact road network matching the blueprint with generous drivable widths
+export function buildRoadNetwork(): RoadSegment[] {
+  const roads: RoadSegment[] = [];
+
+  // 1. CENTRAL RELIQUARY ROUNDABOUT (0, 0)
+  roads.push({
+    id: 'central_roundabout',
+    points: circlePts(0, 0, 82, 56),
+    width: ROUNDABOUT_WIDTH,
+    kind: 'roundabout',
+    icyBias: 0.28,
+  });
+
+  // 2. FOUR CARDINAL ARTERIAL BOULEVARDS
+  roads.push({
+    id: 'north_avenue',
+    points: pts([
+      [0, -82],
+      [0, -785],
+    ]),
+    width: 16.5,
+    kind: 'avenue',
+  });
+
+  roads.push({
+    id: 'south_avenue',
+    points: pts([
+      [0, 82],
+      [0, 685],
+    ]),
+    width: 16.5,
+    kind: 'avenue',
+  });
+
+  roads.push({
+    id: 'east_avenue',
+    points: pts([
+      [82, 0],
+      [695, 0],
+    ]),
+    width: 16.5,
+    kind: 'avenue',
+  });
+
+  roads.push({
+    id: 'west_avenue',
+    points: pts([
+      [-82, 0],
+      [-760, 0],
+    ]),
+    width: 16.5,
+    kind: 'avenue',
+  });
+
+  // 3. FOUR DIAGONAL RADIAL BOULEVARDS (all connected cleanly end-to-end!)
+  roads.push({
+    id: 'nw_diagonal',
+    points: pts([
+      [-58, -58],
+      [-265, -265],
+      [-430, -490],
+      [-560, -640],
+    ]),
+    width: 13.5,
+    kind: 'avenue',
+  });
+
+  roads.push({
+    id: 'ne_diagonal',
+    points: pts([
+      [58, -58],
+      [285, -285],
+      [440, -430],
+      [521, -420],
+    ]),
+    width: 13.5,
+    kind: 'avenue',
+  });
+
+  roads.push({
+    id: 'sw_diagonal',
+    points: pts([
+      [-58, 58],
+      [-210, 175],
+      [-390, 250],
+    ]),
+    width: 13.5,
+    kind: 'avenue',
+  });
+
+  roads.push({
+    id: 'se_diagonal',
+    points: pts([
+      [58, 58],
+      [185, 195],
+      [235, 290],
+      [235, 515],
+      [240, 680],
+    ]),
+    width: 13.5,
+    kind: 'avenue',
+  });
+
+  // 4. WEST GARRISON ROUNDABOUT + CONNECTED FEEDER ROADS (replaces old isolated interchange loop!)
+  roads.push({
+    id: 'west_garrison_roundabout',
+    points: circlePts(-430, 290, 56, 40),
+    width: 22.5,
+    kind: 'roundabout',
+    icyBias: 0.30,
+  });
+  roads.push({
+    id: 'garrison_north_link',
+    points: pts([
+      [-430, 0],
+      [-430, 234],
+    ]),
+    width: 14.5,
+    kind: 'avenue',
+  });
+  roads.push({
+    id: 'garrison_south_link',
+    points: pts([
+      [-430, 346],
+      [-430, 480],
+      [-560, 560],
+    ]),
+    width: 14.0,
+    kind: 'avenue',
+  });
+  roads.push({
+    id: 'garrison_west_link',
+    points: pts([
+      [-486, 290],
+      [-640, 290],
+      [-740, 140],
+      [-760, 0],
+    ]),
+    width: 13.5,
+    kind: 'coastal',
+  });
+  roads.push({
+    id: 'garrison_east_link',
+    points: pts([
+      [-374, 290],
+      [-135, 290],
+      [0, 290],
+    ]),
+    width: 14.0,
+    kind: 'avenue',
+  });
+
+  // 5. TINY BRIDGE & MAINLAND ACCESS + TURNAROUND ROUNDABOUT (SW Corner — no dead end!)
+  roads.push({
+    id: 'tiny_bridge_approach',
+    points: pts([
+      [-560, 560],
+      [-635, 650],
+      [-715, 755],
+      [-806, 855],
+    ]),
+    width: 11.5,
+    kind: 'bridge',
+    icyBias: 0.6,
+  });
+  roads.push({
+    id: 'mainland_roundabout',
+    points: circlePts(-835, 888, 34, 32),
+    width: 19.0,
+    kind: 'roundabout',
+    icyBias: 0.42,
+  });
+
+  // 6. OUTER COASTAL RING ROAD
+  roads.push({
+    id: 'north_west_promenade',
+    points: pts([
+      [-760, 0],
+      [-760, -260],
+      [-680, -490],
+      [-560, -640],
+      [-400, -745],
+      [-200, -785],
+      [0, -785],
+    ]),
+    width: 13.5,
+    kind: 'coastal',
+    icyBias: 0.34,
+  });
+
+  roads.push({
+    id: 'north_east_coastal',
+    points: pts([
+      [0, -785],
+      [140, -820],
+      [295, -775],
+      [445, -700],
+      [605, -690],
+      [715, -560],
+      [755, -340],
+      [740, -140],
+      [695, 0],
+      [625, 0],
+    ]),
+    width: 13.5,
+    kind: 'coastal',
+    icyBias: 0.38,
+  });
+
+  roads.push({
+    id: 'east_south_coastal',
+    points: pts([
+      [625, 0],
+      [705, 120],
+      [765, 290],
+      [785, 470],
+      [720, 585],
+      [540, 655],
+      [330, 680],
+      [240, 680],
+    ]),
+    width: 13.0,
+    kind: 'coastal',
+    icyBias: 0.34,
+  });
+
+  roads.push({
+    id: 'south_coastal_prison',
+    points: pts([
+      [240, 680],
+      [120, 665],
+      [0, 685],
+      [-150, 710],
+      [-320, 690],
+      [-470, 645],
+      [-560, 560],
+    ]),
+    width: 13.0,
+    kind: 'coastal',
+    icyBias: 0.34,
+  });
+
+  // 7. DISTRICT 1 — COMMERCIAL DISTRICT & URBAN NIGHTLIFE GRID (Every street connected end-to-end!)
+  const d1HorizZ = [-130, -250, -370, -490, -610, -715];
+  const d1LeftX = [-760, -760, -720, -680, -585, -455];
+  for (let i = 0; i < d1HorizZ.length; i++) {
+    roads.push({
+      id: `d1_h_${i}`,
+      points: pts([
+        [d1LeftX[i], d1HorizZ[i]],
+        [0, d1HorizZ[i]],
+      ]),
+      width: 11.8,
+      kind: 'street',
+    });
+  }
+  const d1VertX = [-650, -540, -430, -320, -210, -105];
+  const d1TopZ = [-525, -650, -725, -760, -785, -785];
+  const d1BotZ = [0, 0, 0, 0, 0, -130];
+  for (let i = 0; i < d1VertX.length; i++) {
+    roads.push({
+      id: `d1_v_${i}`,
+      points: pts([
+        [d1VertX[i], d1TopZ[i]],
+        [d1VertX[i], d1BotZ[i]],
+      ]),
+      width: 11.8,
+      kind: 'street',
+    });
+  }
+
+  // 8. DISTRICT 2 — RESIDENTIAL SECTORS & PARKS (Fully connected grid — zero abrupt stops!)
+  const d2UpperX = [115, 225, 335, 440];
+  const d2UpperTopZ = [-805, -790, -750, -700];
+  const d2UpperBotZ = [-260, 0, 0, 0];
+  for (let i = 0; i < d2UpperX.length; i++) {
+    roads.push({
+      id: `d2_uv_${i}`,
+      points: pts([
+        [d2UpperX[i], d2UpperTopZ[i]],
+        [d2UpperX[i], d2UpperBotZ[i]],
+      ]),
+      width: 11.6,
+      kind: 'street',
+    });
+  }
+  roads.push({
+    id: 'd2_uh_top',
+    points: pts([
+      [0, -690],
+      [605, -690],
+    ]),
+    width: 12.0,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'd2_uh_mid',
+    points: pts([
+      [0, -510],
+      [440, -510],
+    ]),
+    width: 11.8,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'd2_uh_low',
+    points: pts([
+      [0, -320],
+      [440, -320],
+    ]),
+    width: 12.0,
+    kind: 'street',
+  });
+
+  const d2LowX = [530, 625];
+  for (let i = 0; i < d2LowX.length; i++) {
+    roads.push({
+      id: `d2_lv_${i}`,
+      points: pts([
+        [d2LowX[i], -260],
+        [d2LowX[i], 0],
+      ]),
+      width: 11.6,
+      kind: 'street',
+    });
+  }
+  roads.push({
+    id: 'd2_lh_top',
+    points: pts([
+      [0, -260],
+      [745, -260],
+    ]),
+    width: 11.8,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'd2_lh_mid',
+    points: pts([
+      [0, -130],
+      [740, -130],
+    ]),
+    width: 11.5,
+    kind: 'street',
+  });
+
+  // Far NE Sector 2 Roundabout + Connected Avenues (replaces old isolated diamond loop!)
+  roads.push({
+    id: 'ne_sector_roundabout',
+    points: circlePts(575, -420, 54, 40),
+    width: 22.0,
+    kind: 'roundabout',
+    icyBias: 0.28,
+  });
+  roads.push({
+    id: 'ne_rb_west_link',
+    points: pts([
+      [440, -510],
+      [537, -458],
+    ]),
+    width: 12.2,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'ne_rb_south_link',
+    points: pts([
+      [575, -366],
+      [575, -260],
+    ]),
+    width: 12.2,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'ne_rb_east_link',
+    points: pts([
+      [629, -420],
+      [755, -340],
+    ]),
+    width: 12.5,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'ne_rb_north_link',
+    points: pts([
+      [605, -465],
+      [715, -560],
+    ]),
+    width: 12.5,
+    kind: 'street',
+  });
+
+  // 9. REINSTACH SOUTH ROUNDABOUT + CONNECTED FEEDER ROADS (replaces old irregular prison loop!)
+  roads.push({
+    id: 'reinstach_roundabout',
+    points: circlePts(-135, 455, 56, 40),
+    width: 22.0,
+    kind: 'roundabout',
+    icyBias: 0.28,
+  });
+  roads.push({
+    id: 'reinstach_north_link',
+    points: pts([
+      [-135, 290],
+      [-135, 399],
+    ]),
+    width: 12.5,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'reinstach_south_link',
+    points: pts([
+      [-135, 511],
+      [-150, 710],
+    ]),
+    width: 12.5,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'reinstach_east_link',
+    points: pts([
+      [-79, 455],
+      [0, 455],
+    ]),
+    width: 12.5,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'reinstach_west_link',
+    points: pts([
+      [-191, 455],
+      [-430, 480],
+    ]),
+    width: 12.5,
+    kind: 'street',
+  });
+
+  // 10. DISTRICT 4 — DENSE URBAN ST., DEPOT-4 ROUNDABOUT & INDUSTRIAL RAILYARD / SHIPPING DOCKS
+  roads.push({
+    id: 'railyard_roundabout',
+    points: circlePts(475, 290, 48, 36),
+    width: 22.0,
+    kind: 'roundabout',
+    icyBias: 0.28,
+  });
+  roads.push({
+    id: 'dense_urban_st_west',
+    points: pts([
+      [0, 290],
+      [235, 290],
+      [427, 290],
+    ]),
+    width: 14.0,
+    kind: 'avenue',
+  });
+  roads.push({
+    id: 'dense_urban_st_east',
+    points: pts([
+      [523, 290],
+      [765, 290],
+    ]),
+    width: 14.0,
+    kind: 'avenue',
+  });
+  roads.push({
+    id: 'railyard_north_link',
+    points: pts([
+      [475, 0],
+      [475, 242],
+    ]),
+    width: 13.0,
+    kind: 'avenue',
+  });
+  roads.push({
+    id: 'railyard_south_access',
+    points: pts([
+      [0, 515],
+      [235, 515],
+      [768, 515],
+    ]),
+    width: 12.6,
+    kind: 'street',
+  });
+  roads.push({
+    id: 'dock_connector',
+    points: pts([
+      [475, 338],
+      [475, 665],
+    ]),
+    width: 12.6,
+    kind: 'street',
+  });
+
+  // Generous road widening across every class for fast high-speed jukes and weaving!
+  const roadLabels: Record<string, [string, string]> = {
+    central_roundabout: ['Reliquary Ring', 'КОЛЬЦО РЕЛИКВАРИЯ'],
+    west_garrison_roundabout: ['West Garrison Ring', 'ГАРНИЗОННОЕ КОЛЬЦО'],
+    ne_sector_roundabout: ['NE Sector 2 Ring', 'СЕВЕРО-ВОСТ. КОЛЬЦО'],
+    reinstach_roundabout: ['Reinstach Ring', 'КОЛЬЦО РЕЙНШТАХ'],
+    railyard_roundabout: ['Depot-4 Harbor Ring', 'ПОРТОВОЕ КОЛЬЦО'],
+    north_avenue: ['North Prospect', 'СЕВЕРНЫЙ ПРОСПЕКТ'],
+    south_avenue: ['South Prospect', 'ЮЖНЫЙ ПРОСПЕКТ'],
+    east_avenue: ['East Prospect', 'ВОСТОЧНЫЙ ПРОСПЕКТ'],
+    west_avenue: ['West Prospect', 'ЗАПАДНЫЙ ПРОСПЕКТ'],
+    nw_diagonal: ['Victory Blvd', 'БУЛЬВАР ПОБЕДЫ'],
+    ne_diagonal: ['Cosmonaut Ave', 'ПР. КОСМОНАВТОВ'],
+    sw_diagonal: ['Garrison Hwy', 'ГАРНИЗОННОЕ ШОССЕ'],
+    se_diagonal: ['Harbor Ave', 'ПОРТОВЫЙ ПРОСПЕКТ'],
+    tiny_bridge_approach: ['Mainland Bridge', 'МАТЕРИКОВЫЙ МОСТ'],
+    north_west_promenade: ['West Promenade', 'ЗАПАДНАЯ НАБЕРЕЖНАЯ'],
+    north_east_coastal: ['NE Coastal Ring', 'СЕВЕРО-ВОСТ. КОЛЬЦО'],
+    east_south_coastal: ['East Bay Ring', 'ВОСТОЧНАЯ НАБЕРЕЖНАЯ'],
+    south_coastal_prison: ['South Coastal Rd', 'ЮЖНАЯ НАБЕРЕЖНАЯ'],
+    dense_urban_st_west: ['Dense Urban St', 'ПЛОТНАЯ УЛИЦА'],
+    dense_urban_st_east: ['Dense Urban St East', 'ПЛОТНАЯ ВОСТОЧНАЯ'],
+    railyard_north_link: ['East Sector Blvd', 'ВОСТОЧНЫЙ БУЛЬВАР'],
+    railyard_south_access: ['Depot Freight St', 'УЛ. ДЕПО-4'],
+    dock_connector: ['Pier Access Rd', 'ПРИЧАЛЬНЫЙ ПР.'],
+    garrison_north_link: ['Garrison North Rd', 'СЕВ. ГАРНИЗОННАЯ'],
+    garrison_south_link: ['Garrison South Rd', 'ЮЖН. ГАРНИЗОННАЯ'],
+    garrison_west_link: ['West Forest Ring', 'ЗАП. ЛЕСНАЯ УЛ.'],
+    garrison_east_link: ['Central South Crosstown', 'ЮЖНАЯ ПОПЕРЕЧНАЯ'],
+  };
+
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.kind === 'roundabout') r.width = Math.max(r.width, 26.5);
+    else if (r.kind === 'avenue') r.width = Math.max(r.width, 24.5);
+    else if (r.kind === 'coastal') r.width = Math.max(r.width, 22.5);
+    else if (r.kind === 'bridge') r.width = Math.max(r.width, 21.5);
+    else if (r.kind === 'street') r.width = Math.max(r.width, 15.8);
+
+    const lbl = roadLabels[r.id];
+    if (lbl) {
+      r.name = lbl[0];
+      r.cyrillicName = lbl[1];
+    } else if (r.id.startsWith('d1_')) {
+      r.name = `Commercial St ${i % 9 + 1}`;
+      r.cyrillicName = `ТОРГОВАЯ УЛ. ${i % 9 + 1}`;
+    } else if (r.id.startsWith('d2_')) {
+      r.name = `Sector 2 St ${i % 9 + 1}`;
+      r.cyrillicName = `ЖИЛАЯ УЛ. ${i % 9 + 1}`;
+    } else {
+      r.name = 'Island Ring Rd';
+      r.cyrillicName = 'ОСТРОВНАЯ УЛ.';
+    }
+  }
+
+  return roads;
+}
+
+export const ROADS: RoadSegment[] = buildRoadNetwork();
+
+// =========================================================================
+// PERIMETER ELEVATED METRO RAIL LOOP RUNNING STRICTLY AROUND THE ISLAND!
+// Never cuts through interior city blocks or buildings — hugs the scenic outer coastline!
+// =========================================================================
+export const METRO_TRACK_HEIGHT = 7.4;
+
+export const METRO_LOOP_POINTS: Vec2[] = pts([
+  // North Coast (outside Northern Checkpoint & One-Way)
+  [-415, -790],
+  [-210, -830],
+  [0, -835],
+  [185, -850],
+  [380, -765],
+  // NE Coast & Cape (outside Gridlock Zone & Angled Residentials)
+  [610, -745],
+  [765, -600],
+  [810, -370],
+  [805, -135],
+  // East Coast (passing East Coastal Loop & Coastal Battery)
+  [795, 115],
+  [810, 330],
+  [825, 510],
+  // SE Harbor & Industrial Railyard Waterfront
+  [750, 640],
+  [575, 705],
+  [350, 725],
+  [160, 720],
+  // South Coast (outside Prison Reinstach & South Coastal Battery)
+  [-45, 735],
+  [-265, 745],
+  [-485, 700],
+  // SW & West Coast (outside Dark Pine Forests & Commercial Promenade)
+  [-675, 575],
+  [-765, 390],
+  [-820, 175],
+  [-815, -60],
+  [-800, -290],
+  [-725, -525],
+  [-595, -685],
+]);
+
+// 6 Perimeter Metro Stations placed around the island ring (zero building overlaps!)
+export const METRO_STATIONS: MetroStationSpec[] = [
+  {
+    id: 'st_north_gate',
+    name: 'Northern Checkpoint',
+    cyrillic: 'СЕВЕРНЫЙ ПОСТ',
+    x: m2w(-10),
+    z: m2w(-835),
+    trackY: METRO_TRACK_HEIGHT,
+  },
+  {
+    id: 'st_ne_cape',
+    name: 'Gridlock · NE Sector 2',
+    cyrillic: 'СЕКТОР-2 СЕВЕР',
+    x: m2w(765),
+    z: m2w(-520),
+    trackY: METRO_TRACK_HEIGHT,
+  },
+  {
+    id: 'st_east_battery',
+    name: 'East Coast · Sector 2',
+    cyrillic: 'ВОСТОЧНЫЙ БЕРЕГ',
+    x: m2w(800),
+    z: m2w(140),
+    trackY: METRO_TRACK_HEIGHT,
+  },
+  {
+    id: 'st_railyard',
+    name: 'Industrial Railyard · Docks',
+    cyrillic: 'ДЕПО-4 · ДОКИ',
+    x: m2w(520),
+    z: m2w(715),
+    trackY: METRO_TRACK_HEIGHT,
+  },
+  {
+    id: 'st_south_prison',
+    name: 'Reinstach · South Ferry',
+    cyrillic: 'РЕЙНШТАХ · ПАРОМ',
+    x: m2w(-180),
+    z: m2w(742),
+    trackY: METRO_TRACK_HEIGHT,
+  },
+  {
+    id: 'st_west_promenade',
+    name: 'West Promenade · Commercial',
+    cyrillic: 'ЗАПАДНЫЙ ПРОСПЕКТ',
+    x: m2w(-802),
+    z: m2w(-230),
+    trackY: METRO_TRACK_HEIGHT,
+  },
+];
+
+// Distance from point (x, z) to a polyline (open or closed)
+export function distToPolyline(
+  x: number,
+  z: number,
+  poly: Vec2[],
+  closed = false
+): number {
+  let minD2 = Infinity;
+  const count = closed ? poly.length : poly.length - 1;
+  for (let i = 0; i < count; i++) {
+    const ax = poly[i].x;
+    const az = poly[i].z;
+    const next = poly[(i + 1) % poly.length];
+    const bx = next.x;
+    const bz = next.z;
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len2 = dx * dx + dz * dz + 1e-9;
+    let t = ((x - ax) * dx + (z - az) * dz) / len2;
+    t = Math.max(0, Math.min(1, t));
+    const px = ax + t * dx;
+    const pz = az + t * dz;
+    const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (d2 < minD2) minD2 = d2;
+  }
+  return Math.sqrt(minD2);
+}
+
+// Strict Metro Track & Station Clearance Check so NO building or tree ever intersects the train!
+export function isNearMetroTrack(x: number, z: number, margin: number): boolean {
+  if (distToPolyline(x, z, METRO_LOOP_POINTS, true) < margin) return true;
+  for (let i = 0; i < METRO_STATIONS.length; i++) {
+    const st = METRO_STATIONS[i];
+    if (Math.hypot(x - st.x, z - st.z) < margin + 16) return true;
+  }
+  return false;
+}
+
+interface RoadBBox {
+  road: RoadSegment;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  halfW: number;
+}
+
+const ROAD_BBOXES: RoadBBox[] = ROADS.map((road) => {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const p of road.points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  const pad = road.width * 0.55 + 2;
+  return {
+    road,
+    minX: minX - pad,
+    maxX: maxX + pad,
+    minZ: minZ - pad,
+    maxZ: maxZ + pad,
+    halfW: road.width * 0.5,
+  };
+});
+
+export type SurfaceType = 'asphalt' | 'puddle' | 'grass' | 'water';
+
+function puddleNoise(x: number, z: number): number {
+  const s1 = Math.sin(x * 0.045 + z * 0.032);
+  const s2 = Math.cos(x * 0.028 - z * 0.054);
+  const s3 = Math.sin((x + z) * 0.092);
+  return (s1 * s2 + s3 * 0.5 + 1.5) / 3.0;
+}
+
+export function getSurfaceAt(x: number, z: number): SurfaceType {
+  let onRoad = false;
+  let puddleBias = 0.28;
+  for (let i = 0; i < ROAD_BBOXES.length; i++) {
+    const rb = ROAD_BBOXES[i];
+    if (x < rb.minX || x > rb.maxX || z < rb.minZ || z > rb.maxZ) continue;
+    const d = distToPolyline(x, z, rb.road.points);
+    if (d <= rb.halfW) {
+      onRoad = true;
+      puddleBias = Math.max(puddleBias, rb.road.icyBias ?? 0.26);
+      if (d > rb.halfW * 0.72) puddleBias += 0.22;
+      break;
+    }
+  }
+
+  if (onRoad) {
+    const n = puddleNoise(x, z);
+    return n > 1.0 - puddleBias ? 'puddle' : 'asphalt';
+  }
+
+  const landD = signedLandDistance(x, z);
+  if (landD < -4) return 'water';
+  return 'grass';
+}
+
+export function isNearAnyRoad(x: number, z: number, extraMargin: number): boolean {
+  for (let i = 0; i < ROAD_BBOXES.length; i++) {
+    const rb = ROAD_BBOXES[i];
+    if (
+      x < rb.minX - extraMargin ||
+      x > rb.maxX + extraMargin ||
+      z < rb.minZ - extraMargin ||
+      z > rb.maxZ + extraMargin
+    ) {
+      continue;
+    }
+    const d = distToPolyline(x, z, rb.road.points);
+    if (d < rb.halfW + extraMargin) return true;
+  }
+  return false;
+}
+
+export function getTerrainHeight(x: number, z: number): number {
+  const sd = signedLandDistance(x, z);
+  if (sd <= -18) return -3.2;
+  if (sd < 12) {
+    const t = (sd + 18) / 30;
+    const smooth = t * t * (3 - 2 * t);
+    return -3.2 + smooth * 3.2;
+  }
+  // Keep terrain flat at 0.0 across the entire urban island & generously around all roads so roads NEVER clip!
+  if (isNearAnyRoad(x, z, 30) || isNearMetroTrack(x, z, 24)) return 0;
+
+  const mx = w2m(x);
+  const mz = w2m(z);
+  const isWestForest = mx < -675 && mz > 40 && mz < 520;
+  const isEastForest = mx > 290 && mx < 700 && mz > 65 && mz < 220;
+  const isNECape = mx > 710 && mz < -140;
+  if (isWestForest || isEastForest || isNECape) {
+    const h =
+      (Math.sin(x * 0.018) * Math.cos(z * 0.019) + 1) * 1.35 +
+      Math.sin(x * 0.045 - z * 0.03) * 0.35;
+    return Math.max(0, h);
+  }
+  return 0;
+}
+
+export function getDistrictAt(x: number, z: number): string {
+  const mx = w2m(x);
+  const mz = w2m(z);
+  const r = Math.hypot(mx, mz);
+
+  if (r < 125) return 'Central Reliquary Roundabout';
+  if (mx < -610 && mz > 590) return 'Tiny Bridge · Mainland Access';
+  if (mx > 670 && mz > -80 && mz < 140) return 'East Coastal Defense Batteries';
+  if (mx > -300 && mx < -80 && mz > 660) return 'South Coastal Defense Batteries';
+  if (mx > -280 && mx < 10 && mz > 260 && mz < 660) return 'Prison Holding Facility (Reinstach)';
+  if (mx < -230 && mx > -660 && mz > 130 && mz < 590) return 'District 3 · Military Bunker Garrison';
+  if (mx < -600 && mz > 20 && mz < 520) return 'Dark Pine Forests · Patrol Sector';
+  if (mx > 180 && mz > 300) return 'District 4 · Industrial Railyard & Docks';
+  if (mx > 180 && mz > 40 && mz <= 300) return 'Dark Pine Forests · Dense Urban St.';
+  if (mx > 10 && mx < 220 && mz > 50 && mz < 230) return 'Transit Hub East';
+  if (mx < -10 && mx > -210 && mz > 50 && mz < 240) return 'Transit Hub South';
+  if (mx > 40 && mx < 230 && mz < -10 && mz > -120) return 'Soviet Monument Plaza';
+  if (mx > 20 && mx < 190 && mz <= -120 && mz > -260) return 'Northern Onion-Dome Cathedral';
+  if (mx < -60 && mx > -230 && mz < -10 && mz > -150) return 'Western Onion-Dome Cathedral';
+  if (mx < -10 && mz < -720) return 'Northern Checkpoint · Shopping Alleys';
+  if (mx >= -10 && mx < 260 && mz < -720) return 'Checkpoint OAT · One-Way';
+  if (mx > 520 && mz < -520) return 'Gridlock Zone · NE Cape';
+  if (mx < 0 && mz <= 20) return 'District 1 · Commercial & Nightlife';
+  if (mx >= 0 && mz <= 40) return 'District 2 · Residential Sectors & Parks';
+  return 'Kronsk Coastal Ring';
+}
+
+export const LANDMARKS: LandmarkPoint[] = [
+  {
+    id: 'roundabout',
+    label: 'Central Reliquary',
+    x: m2w(0),
+    z: m2w(96),
+    spawnHeading: Math.PI * 0.5,
+  },
+  {
+    id: 'district1',
+    label: 'District 1 · Commercial',
+    x: m2w(-320),
+    z: m2w(-370),
+    spawnHeading: 0,
+  },
+  {
+    id: 'district2',
+    label: 'District 2 · Residential',
+    x: m2w(335),
+    z: m2w(-510),
+    spawnHeading: Math.PI,
+  },
+  {
+    id: 'bunker',
+    label: 'District 3 · Military Bunker',
+    x: m2w(-430),
+    z: m2w(480),
+    spawnHeading: -Math.PI * 0.25,
+  },
+  {
+    id: 'prison',
+    label: 'Prison (Reinstach)',
+    x: m2w(0),
+    z: m2w(470),
+    spawnHeading: 0,
+  },
+  {
+    id: 'railyard',
+    label: 'District 4 · Railyard & Docks',
+    x: m2w(475),
+    z: m2w(290),
+    spawnHeading: Math.PI * 0.5,
+  },
+  {
+    id: 'bridge',
+    label: 'Tiny Bridge · Mainland',
+    x: m2w(-635),
+    z: m2w(650),
+    spawnHeading: -Math.PI * 0.75,
+  },
+];
+
+// =========================================================================
+// FULL PUBLIC TRANSPORTATION LOOP: 18 CURBSIDE BUS STOPS CONNECTING ALL 4 DISTRICTS & METRO STATIONS!
+// Placed cleanly on curbside sidewalks outside road ribbons (zero road obstruction!)
+// =========================================================================
+export const BUS_STOPS: BusStopSpec[] = [
+  { id: 'bs_1', name: 'Central Reliquary North', cyrillic: 'РЕЛИКВАРИЙ СЕВЕР', routes: 'М1 · 47', x: m2w(21), z: m2w(-170), rotY: -Math.PI * 0.5 },
+  { id: 'bs_2', name: 'Commercial · Casino Row', cyrillic: 'ТОРГОВАЯ · КАЗИНО', routes: 'М1 · 08', x: m2w(-430), z: m2w(-347), rotY: 0 },
+  { id: 'bs_3', name: 'West Avenue · Market 24/7', cyrillic: 'ЗАПАДНЫЙ ПРОСПЕКТ', routes: 'М2 · 08', x: m2w(-525), z: m2w(-21), rotY: 0 },
+  { id: 'bs_4', name: 'District 2 · Parks & Flats', cyrillic: 'СЕКТОР-2 · ПАРКИ', routes: '47 · 99', x: m2w(240), z: m2w(-532), rotY: 0 },
+  { id: 'bs_5', name: 'Soviet Monument Plaza', cyrillic: 'ПЛОЩАДЬ МОНУМЕНТА', routes: 'М1 · М2', x: m2w(220), z: m2w(-21), rotY: 0 },
+  { id: 'bs_6', name: 'East Avenue · Sector 2', cyrillic: 'ВОСТОЧНЫЙ ПР.', routes: 'М2 · 99', x: m2w(480), z: m2w(21), rotY: Math.PI },
+  { id: 'bs_7', name: 'Transit Hub South', cyrillic: 'ТРАНЗИТ ЮГ', routes: 'М1 · 12', x: m2w(-21), z: m2w(195), rotY: Math.PI * 0.5 },
+  { id: 'bs_8', name: 'Reinstach Prison Gate', cyrillic: 'РЕЙНШТАХ · ПОСТ', routes: '12 · 99', x: m2w(-21), z: m2w(460), rotY: Math.PI * 0.5 },
+  { id: 'bs_9', name: 'Dense Urban St. · Railyard', cyrillic: 'ПЛОТНАЯ · ДЕПО-4', routes: '12 · 47', x: m2w(420), z: m2w(268), rotY: 0 },
+  { id: 'bs_10', name: 'Metro Transfer · North Gate', cyrillic: 'МЕТРО СЕВЕРНЫЙ ПОСТ', routes: 'М1 · 47 · [M]', x: m2w(21), z: m2w(-735), rotY: -Math.PI * 0.5 },
+  { id: 'bs_11', name: 'Metro Transfer · West Promenade', cyrillic: 'МЕТРО ЗАПАДНАЯ', routes: '08 · 99 · [M]', x: m2w(-738), z: m2w(-215), rotY: -Math.PI * 0.5 },
+  { id: 'bs_12', name: 'NE Residential Ring', cyrillic: 'СЕВЕРО-ВОСТ. КВАРТАЛ', routes: '47 · 99', x: m2w(445), z: m2w(-155), rotY: -Math.PI * 0.5 },
+  // 6 Additional Metro Transfer & District Loop Stops for full island transit loop!
+  { id: 'bs_13', name: 'Metro Transfer · NE Sector 2', cyrillic: 'МЕТРО СЕКТОР-2', routes: '47 · 99 · [M]', x: m2w(722), z: m2w(-505), rotY: Math.PI * 0.5 },
+  { id: 'bs_14', name: 'Metro Transfer · East Coast', cyrillic: 'МЕТРО ВОСТОК', routes: 'М2 · 99 · [M]', x: m2w(725), z: m2w(135), rotY: Math.PI * 0.5 },
+  { id: 'bs_15', name: 'Metro Transfer · Railyard Docks', cyrillic: 'МЕТРО ДЕПО-4 · ДОКИ', routes: '12 · 99 · [M]', x: m2w(520), z: m2w(658), rotY: Math.PI },
+  { id: 'bs_16', name: 'Metro Transfer · South Ferry', cyrillic: 'МЕТРО ЮЖНЫЙ ПАРОМ', routes: '12 · 99 · [M]', x: m2w(-180), z: m2w(685), rotY: Math.PI },
+  { id: 'bs_17', name: 'Cyber Arcade · District 1', cyrillic: 'КИБЕР-АРКАДА · Р-1', routes: 'М1 · 08', x: m2w(-210), z: m2w(-228), rotY: Math.PI },
+  { id: 'bs_18', name: 'District 3 · Garrison Access', cyrillic: 'РАЙОН-3 · ГАРНИЗОН', routes: 'М2 · 12', x: m2w(-305), z: m2w(21), rotY: Math.PI },
+];
+
+// =========================================================================
+// SIGNALIZED INTERSECTIONS (WORKING 4-WAY TRAFFIC LIGHTS + ZEBRA CROSSWALKS)
+// =========================================================================
+export const SIGNALIZED_INTERSECTIONS: SignalIntersectionSpec[] = [
+  // Cardinal Avenue Crossings around Central Reliquary
+  { id: 'ix_n1', streetNS: 'СЕВЕРНЫЙ ПР. · NORTH AVE', streetEW: 'ТОРГОВАЯ 1 · COMMERCIAL 1', x: m2w(0), z: m2w(-130), halfSpanNS: 14.5, halfSpanEW: 10.5, phaseOffset: 0 },
+  { id: 'ix_n2', streetNS: 'СЕВЕРНЫЙ ПР. · NORTH AVE', streetEW: 'ТОРГОВАЯ 2 · COMMERCIAL 2', x: m2w(0), z: m2w(-250), halfSpanNS: 14.5, halfSpanEW: 10.5, phaseOffset: 7 },
+  { id: 'ix_n3', streetNS: 'СЕВЕРНЫЙ ПР. · NORTH AVE', streetEW: 'СЕКТОР-2 · SECTOR 2 BLVD', x: m2w(0), z: m2w(-370), halfSpanNS: 14.5, halfSpanEW: 10.5, phaseOffset: 14 },
+  { id: 'ix_n4', streetNS: 'СЕВЕРНЫЙ ПР. · NORTH AVE', streetEW: 'ПАРКОВАЯ · PARKWAY', x: m2w(0), z: m2w(-510), halfSpanNS: 14.5, halfSpanEW: 10.5, phaseOffset: 3 },
+  { id: 'ix_n5', streetNS: 'СЕВЕРНЫЙ ПР. · NORTH AVE', streetEW: 'СЕВЕРНОЕ КОЛЬЦО · NORTH RING', x: m2w(0), z: m2w(-690), halfSpanNS: 14.5, halfSpanEW: 12.5, phaseOffset: 10 },
+  // West Avenue Commercial Corridor
+  { id: 'ix_w1', streetNS: 'АЛЛЕЯ КАЗИНО · CASINO ROW', streetEW: 'ЗАПАДНЫЙ ПР. · WEST AVE', x: m2w(-320), z: m2w(0), halfSpanNS: 10.5, halfSpanEW: 14.5, phaseOffset: 4 },
+  { id: 'ix_w2', streetNS: 'УЛ. АРКАД · ARCADE ST', streetEW: 'ЗАПАДНЫЙ ПР. · WEST AVE', x: m2w(-540), z: m2w(0), halfSpanNS: 10.5, halfSpanEW: 14.5, phaseOffset: 11 },
+  // District 1 Commercial & Nightlife Inner Grid
+  { id: 'ix_d1a', streetNS: 'АЛЛЕЯ КАЗИНО · CASINO ROW', streetEW: 'ТОРГОВАЯ 2 · COMMERCIAL 2', x: m2w(-320), z: m2w(-250), halfSpanNS: 10.2, halfSpanEW: 10.2, phaseOffset: 2 },
+  { id: 'ix_d1b', streetNS: 'УЛ. АРКАД · ARCADE ST', streetEW: 'ТОРГОВАЯ 3 · COMMERCIAL 3', x: m2w(-430), z: m2w(-370), halfSpanNS: 10.2, halfSpanEW: 10.2, phaseOffset: 9 },
+  { id: 'ix_d1c', streetNS: 'УЛ. БИБЛИОТЕК · LIBRARY ST', streetEW: 'ТОРГОВАЯ 2 · COMMERCIAL 2', x: m2w(-210), z: m2w(-250), halfSpanNS: 10.2, halfSpanEW: 10.2, phaseOffset: 15 },
+  { id: 'ix_d1d', streetNS: 'ЗАПАДНАЯ УЛ. · WEST ST', streetEW: 'ТОРГОВАЯ 1 · COMMERCIAL 1', x: m2w(-540), z: m2w(-130), halfSpanNS: 10.2, halfSpanEW: 10.2, phaseOffset: 6 },
+  // East Avenue & District 2 Residential Sectors
+  { id: 'ix_e1', streetNS: 'ЖИЛАЯ 1 · SECTOR 2 ST', streetEW: 'ВОСТОЧНЫЙ ПР. · EAST AVE', x: m2w(320), z: m2w(0), halfSpanNS: 10.5, halfSpanEW: 14.5, phaseOffset: 5 },
+  { id: 'ix_e2', streetNS: 'ЖИЛАЯ 3 · SECTOR 2 EAST', streetEW: 'ВОСТОЧНЫЙ ПР. · EAST AVE', x: m2w(530), z: m2w(0), halfSpanNS: 10.5, halfSpanEW: 14.5, phaseOffset: 12 },
+  { id: 'ix_d2a', streetNS: 'СЕКТОР-2 ЦЕНТР · PARK ST', streetEW: 'ЖИЛАЯ СЕВЕР · RESID. BLVD', x: m2w(225), z: m2w(-510), halfSpanNS: 10.2, halfSpanEW: 10.2, phaseOffset: 1 },
+  { id: 'ix_d2b', streetNS: 'СЕКТОР-2 ВОСТОК · EAST ST', streetEW: 'ЖИЛАЯ ЮГ · SOUTH RES.', x: m2w(425), z: m2w(-260), halfSpanNS: 10.2, halfSpanEW: 10.2, phaseOffset: 8 },
+  // South Avenue, Prison & Industrial Railyard (District 4)
+  { id: 'ix_s1', streetNS: 'ЮЖНЫЙ ПР. · SOUTH AVE', streetEW: 'ПЛОТНАЯ УЛ. · DENSE URBAN ST', x: m2w(0), z: m2w(290), halfSpanNS: 14.5, halfSpanEW: 14.5, phaseOffset: 6 },
+  { id: 'ix_d4a', streetNS: 'ПОРТОВЫЙ ПР. · HARBOR AVE', streetEW: 'ПЛОТНАЯ УЛ. · DENSE URBAN ST', x: m2w(235), z: m2w(290), halfSpanNS: 14.5, halfSpanEW: 14.5, phaseOffset: 13 },
+  { id: 'ix_d4b', streetNS: 'ПРИЧАЛЬНЫЙ ПР. · PIER RD', streetEW: 'УЛ. ДЕПО-4 · DEPOT FREIGHT ST', x: m2w(475), z: m2w(515), halfSpanNS: 11.0, halfSpanEW: 11.0, phaseOffset: 4 },
+];
+
+// =========================================================================
+// DISTRICT GATEWAY SIGNS, ROAD LABELS, METRO TRAIN & BUS WAYFINDING SIGNS
+// =========================================================================
+export const ROAD_WAYFINDING_SIGNS: DistrictSignSpec[] = [
+  // Central Reliquary Roundabout Radial Direction Portals (Tell drivers which avenue leads where!)
+  { x: m2w(20), z: m2w(-108), rotY: 0, titleCyr: '↑ РАЙОН 1 · ЦЕНТР · МЕТРО СЕВЕР', titleEng: 'NORTH AVE → DISTRICT 1 & METRO', subText: '[M] СЕВЕРНЫЙ ПОСТ 520m · [A] BUS M1', accent: '#38bdf8', kind: 'highway' },
+  { x: m2w(-20), z: m2w(108), rotY: Math.PI, titleCyr: '↑ ЮЖНЫЙ ПР. · РЕЙНШТАХ · ПАРОМ', titleEng: 'SOUTH AVE → REINSTACH & FERRY', subText: '[M] МЕТРО ЮГ 480m · [A] BUS 12', accent: '#f59e0b', kind: 'highway' },
+  { x: m2w(112), z: m2w(-20), rotY: -Math.PI * 0.5, titleCyr: '↑ РАЙОН 2 · ПАРКИ · ВОСТОЧНЫЙ БЕРЕГ', titleEng: 'EAST AVE → DISTRICT 2 RESIDENTIAL', subText: '[M] ВОСТОЧНЫЙ БЕРЕГ 490m · [A] BUS M2', accent: '#34d399', kind: 'highway' },
+  { x: m2w(-112), z: m2w(20), rotY: Math.PI * 0.5, titleCyr: '↑ РАЙОН 1 · КАЗИНО · ЗАПАДНЫЙ ПР.', titleEng: 'WEST AVE → CASINOS & PROMENADE', subText: '[M] ЗАПАДНЫЙ ПР. 510m · [A] BUS 08', accent: '#ff2e88', kind: 'highway' },
+
+  // District Welcome Portals
+  { x: m2w(-160), z: m2w(-24), rotY: Math.PI * 0.5, titleCyr: 'РАЙОН 1 · КОММЕРЦИЯ И НОЧНАЯ ЖИЗНЬ', titleEng: 'DISTRICT 1 · COMMERCIAL & NIGHTLIFE', subText: 'КАЗИНО · АРКАДЫ · КИБЕР-БИБЛИОТЕКИ', accent: '#ff2e88', kind: 'district' },
+  { x: m2w(245), z: m2w(-24), rotY: -Math.PI * 0.5, titleCyr: 'РАЙОН 2 · ЖИЛЫЕ КВАРТАЛЫ И ПАРКИ', titleEng: 'DISTRICT 2 · RESIDENTIAL & PARKS', subText: 'КИРПИЧНЫЕ ДОМА · ШКОЛЫ · АВТОБУС 47', accent: '#38bdf8', kind: 'district' },
+  { x: m2w(-245), z: m2w(215), rotY: 0.78, titleCyr: 'РАЙОН 3 · ГАРНИЗОН И БУНКЕР', titleEng: 'DISTRICT 3 · MILITARY GARRISON', subText: 'ОХРАНЯЕМАЯ ЗОНА · ПОСТ 3', accent: '#ef4444', kind: 'district' },
+  { x: m2w(295), z: m2w(268), rotY: 0, titleCyr: 'РАЙОН 4 · ПЛОТНАЯ УЛ. · ДЕПО И ДОКИ', titleEng: 'DISTRICT 4 · INDUSTRIAL RAILYARD', subText: '[M] МЕТРО ДЕПО-4 → · ПОРТОВЫЕ ДОКИ', accent: '#f59e0b', kind: 'district' },
+  { x: m2w(-22), z: m2w(355), rotY: Math.PI, titleCyr: 'РЕЙНШТАХ · ИСПРАВИТЕЛЬНЫЙ СЕКТОР', titleEng: 'PRISON HOLDING FACILITY (REINSTACH)', subText: '[A] АВТОБУС 12 · [M] ЮЖНЫЙ ПАРОМ ↓', accent: '#f97316', kind: 'district' },
+  { x: m2w(-575), z: m2w(595), rotY: 0.78, titleCyr: 'МАТЕРИКОВЫЙ МОСТ · ВЫЕЗД С ОСТРОВА', titleEng: 'TINY BRIDGE · MAINLAND ACCESS', subText: 'ОСТОРОЖНО · СКОЛЬЗКИЙ МОСТ', accent: '#38bdf8', kind: 'district' },
+
+  // Metro Train Station Wayfinding Signs (Clear red M + arrow guiding to all 6 perimeter train stations!)
+  { x: m2w(22), z: m2w(-615), rotY: 0, titleCyr: '[M] МЕТРО «СЕВЕРНЫЙ ПОСТ» ↑ 150м', titleEng: 'METRO TRAIN STATION AHEAD 150M', subText: 'КОЛЬЦЕВАЯ ЛИНИЯ · АВТОПИЛОТ · [A] ПЕРЕСАДКА', accent: '#ff2e38', kind: 'metro_dir' },
+  { x: m2w(-665), z: m2w(-195), rotY: Math.PI * 0.5, titleCyr: '[M] МЕТРО «ЗАПАДНЫЙ ПРОСПЕКТ» ← 110м', titleEng: 'WEST PROMENADE METRO STATION', subText: 'ВХОД С НАБЕРЕЖНОЙ · [A] АВТОБУС 08', accent: '#ff2e38', kind: 'metro_dir' },
+  { x: m2w(660), z: m2w(-455), rotY: -Math.PI * 0.25, titleCyr: '[M] МЕТРО «СЕКТОР-2 СЕВЕР» ↗ 120м', titleEng: 'NE SECTOR 2 METRO STATION', subText: 'КОЛЬЦЕВАЯ ЛИНИЯ · [A] АВТОБУС 47', accent: '#ff2e38', kind: 'metro_dir' },
+  { x: m2w(655), z: m2w(30), rotY: -Math.PI * 0.5, titleCyr: '[M] МЕТРО «ВОСТОЧНЫЙ БЕРЕГ» → 140м', titleEng: 'EAST COAST METRO STATION', subText: 'ПЕРЕХОД НА ПЛАТФОРМУ · [A] АВТОБУС M2', accent: '#ff2e38', kind: 'metro_dir' },
+  { x: m2w(495), z: m2w(565), rotY: Math.PI, titleCyr: '[M] МЕТРО «ДЕПО-4 · ДОКИ» ↓ 110м', titleEng: 'RAILYARD & DOCKS METRO STATION', subText: 'ЭКСПРЕСС КОЛЬЦО · [A] АВТОБУС 12', accent: '#ff2e38', kind: 'metro_dir' },
+  { x: m2w(-110), z: m2w(648), rotY: Math.PI, titleCyr: '[M] МЕТРО «РЕЙНШТАХ · ПАРОМ» ↙ 120м', titleEng: 'SOUTH FERRY METRO STATION', subText: 'КОЛЬЦЕВАЯ ЛИНИЯ · [A] АВТОБУС 99', accent: '#ff2e38', kind: 'metro_dir' },
+
+  // Bus Transit Hub Wayfinding Signs
+  { x: m2w(-68), z: m2w(135), rotY: 0.65, titleCyr: '[A] АВТОВОКЗАЛ · ТРАНЗИТ ЮГ', titleEng: 'TRANSIT HUB SOUTH · BUS LOOP', subText: 'МАРШРУТЫ М1 · 12 · 99 · ПЕРЕСАДКА', accent: '#0ea5e9', kind: 'bus_dir' },
+  { x: m2w(125), z: m2w(95), rotY: -0.55, titleCyr: '[A] АВТОВОКЗАЛ · ТРАНЗИТ ВОСТОК', titleEng: 'TRANSIT HUB EAST · BUS LOOP', subText: 'МАРШРУТЫ М2 · 47 · 99 · К МЕТРО', accent: '#0ea5e9', kind: 'bus_dir' },
+  { x: m2w(-340), z: m2w(-232), rotY: 0, titleCyr: '[A] ОСТАНОВКА · КАЗИНО И АРКАДЫ →', titleEng: 'BUS STOP AHEAD · ROUTES M1 / 08', subText: 'КРУГЛОСУТОЧНЫЙ КОЛЬЦЕВОЙ АВТОБУС', accent: '#0ea5e9', kind: 'bus_dir' },
+  { x: m2w(205), z: m2w(-492), rotY: Math.PI, titleCyr: '[A] ОСТАНОВКА · СЕКТОР-2 ПАРКИ →', titleEng: 'BUS STOP · ROUTES 47 / 99', subText: 'ПРЯМОЙ РЕЙС ДО СТАНЦИИ МЕТРО', accent: '#0ea5e9', kind: 'bus_dir' },
+];
+
+// =========================================================================
+// DENSE, RICHLY VARIED CITY BUILDING GENERATION (ZERO ROAD/TRAIN OVERLAPS!)
+// =========================================================================
+const COMMERCIAL_STYLES: BuildingStyle[] = [
+  'commercial_brick',
+  'brick_apt_red',
+  'commercial_ochre',
+  'commercial_mint',
+  'brick_apt_terracotta',
+  'commercial_burgundy',
+  'commercial_cream',
+  'brick_apt_dark',
+  'commercial_slate',
+];
+
+const PANELKA_STYLES: BuildingStyle[] = [
+  'brick_apt_red',
+  'panelka_grey',
+  'brick_apt_terracotta',
+  'panelka_sand',
+  'brick_apt_dark',
+  'panelka_teal',
+  'panelka_rose',
+  'panelka_cobalt',
+];
+
+export function generateCityBuildings(): BuildingSpec[] {
+  const rng = mulberry32(19860426);
+  const buildings: BuildingSpec[] = [];
+
+  // Tighter urban clustering (buildings can sit shoulder-to-shoulder within 0.4m inside blocks!)
+  const overlapsExisting = (x: number, z: number, w: number, d: number): boolean => {
+    const r = Math.max(w, d) * 0.42;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      const br = Math.max(b.w, b.d) * 0.42;
+      if (Math.hypot(x - b.x, z - b.z) < (r + br) * 0.88 + 0.35) return true;
+    }
+    return false;
+  };
+
+  const NEON_PALETTE = [
+    '#00e5ff', // futuristic electric cyan
+    '#ff2e88', // casino hot magenta
+    '#ffb824', // gilded casino amber
+    '#3b82f6', // cyber library ice-blue
+    '#a855f7', // arcade ultraviolet
+    '#10b981', // pharmacy/cyber emerald
+    '#ff4d4d', // Russian nightlife crimson
+  ];
+
+  const tryPlace = (
+    mx: number,
+    mz: number,
+    w: number,
+    d: number,
+    h: number,
+    rotY: number,
+    style: BuildingStyle,
+    roofKind: 'flat' | 'mansard' | 'gabled' | 'spire' = 'flat',
+    hasStorefront = false,
+    venue: VenueKind = 'none',
+    neonColor?: string
+  ): boolean => {
+    const x = m2w(mx);
+    const z = m2w(mz);
+    const halfDiag = Math.hypot(w, d) * 0.5;
+
+    // 1. Keep safely inside island shoreline
+    if (signedLandDistance(x, z) < halfDiag + 7) return false;
+    // 2. Keep STRICTLY clear of the perimeter Metro Rail Loop & Stations!
+    if (isNearMetroTrack(x, z, halfDiag + 11.5)) return false;
+    // 3. Keep clear of Central Roundabout, Secondary Roundabouts & Hero Landmark Plazas
+    if (Math.hypot(mx, mz) < 116) return false;
+    for (let rIdx = 0; rIdx < SECONDARY_ROUNDABOUTS.length; rIdx++) {
+      const rb = SECONDARY_ROUNDABOUTS[rIdx];
+      if (Math.hypot(mx - rb.mx, mz - rb.mz) < rb.rMap + 24) return false;
+    }
+    if (Math.hypot(mx + 140, mz + 72) < 48) return false; // West Cathedral
+    if (Math.hypot(mx - 84, mz + 168) < 48) return false; // North Cathedral
+    if (Math.hypot(mx - 148, mz + 62) < 42) return false; // Soviet Monument
+    if (Math.hypot(mx + 85, mz - 165) < 36) return false; // Transit Hub S
+    if (Math.hypot(mx - 145, mz - 115) < 36) return false; // Transit Hub E
+    if (Math.hypot(mx + 425, mz - 395) < 40) return false; // Military Helipad/Radar
+
+    // 4. STRICT ROAD CLEARANCE (center + 8 perimeter probes so roads are 100% open & clear!)
+    if (isNearAnyRoad(x, z, 4.5)) return false;
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    const probes: [number, number][] = [
+      [-w * 0.5, -d * 0.5],
+      [w * 0.5, -d * 0.5],
+      [w * 0.5, d * 0.5],
+      [-w * 0.5, d * 0.5],
+      [0, -d * 0.5],
+      [0, d * 0.5],
+      [-w * 0.5, 0],
+      [w * 0.5, 0],
+    ];
+    for (const [lx, lz] of probes) {
+      const wx = x + lx * cos - lz * sin;
+      const wz = z + lx * sin + lz * cos;
+      if (isNearAnyRoad(wx, wz, 4.2)) return false;
+      if (isNearMetroTrack(wx, wz, 9.5)) return false;
+    }
+
+    if (overlapsExisting(x, z, w, d)) return false;
+
+    buildings.push({
+      x,
+      z,
+      w,
+      d,
+      h,
+      rotY,
+      style,
+      roofKind,
+      hasStorefront,
+      venue,
+      neonColor,
+      seed: Math.floor(rng() * 100000),
+    });
+    return true;
+  };
+
+  // --- DISTRICT 1: DENSE COMMERCIAL, CASINOS, ARCADES, COMPUTER LIBRARIES & URBAN NIGHTLIFE ---
+  // Tightly bunched 3x2 / 2x2 sub-block clusters with dramatic height stepping (9m shops to 62m neon spires!)
+  const d1Cols = [-705, -595, -485, -375, -265, -155, -52];
+  const d1Rows = [-65, -190, -310, -430, -550, -662, -748];
+  const d1Venues: VenueKind[] = [
+    'casino',
+    'arcade',
+    'computer_library',
+    'nightlife',
+    'pharmacy',
+    'casino',
+    'arcade',
+    'computer_library',
+  ];
+
+  for (let ci = 0; ci < d1Cols.length; ci++) {
+    for (let ri = 0; ri < d1Rows.length; ri++) {
+      const bx = d1Cols[ci];
+      const bz = d1Rows[ri];
+      if (bz > -95 && bx > -120) continue;
+
+      // Tightly bunched 6-slot cluster per block so streets feel like real canyonized urban avenues!
+      const slots: [number, number, number, number][] = [
+        [-28, -28, 17, 17],
+        [0, -28, 15, 16],
+        [28, -28, 17, 17],
+        [-28, 26, 17, 17],
+        [0, 26, 15, 16],
+        [28, 26, 17, 17],
+        [-26, 0, 15, 15],
+        [26, 0, 15, 15],
+      ];
+
+      for (let s = 0; s < slots.length; s++) {
+        const [ox, oz, bw, bd] = slots[s];
+        const w = bw + (rng() - 0.3) * 5;
+        const d = bd + (rng() - 0.3) * 5;
+
+        // Dramatic skyline height distribution: mix of low shops (10-15m), mid-rise (18-30m), and tall futuristic towers (36-62m)!
+        const roll = rng();
+        const isDowntownCore = bx > -520 && bz > -580;
+        let h: number;
+        let roofKind: 'flat' | 'mansard' | 'gabled' | 'spire';
+        if (roll > 0.74 && isDowntownCore) {
+          h = 38 + rng() * 24; // Towering 38-62m neon skyscraper / Grand Casino Tower!
+          roofKind = 'spire';
+        } else if (roll > 0.42) {
+          h = 20 + rng() * 15; // Mid-rise 20-35m
+          roofKind = rng() > 0.5 ? 'mansard' : 'flat';
+        } else {
+          h = 9.5 + rng() * 9; // Cozy 9.5-18.5m arcade / library / storefront
+          roofKind = rng() > 0.4 ? 'mansard' : 'flat';
+        }
+
+        const style =
+          COMMERCIAL_STYLES[
+            (ci * 3 + ri * 5 + s + Math.floor(rng() * 6)) % COMMERCIAL_STYLES.length
+          ];
+        const venue =
+          rng() < 0.62
+            ? d1Venues[(ci + ri * 2 + s) % d1Venues.length]
+            : 'none';
+        const neonColor =
+          venue === 'casino'
+            ? rng() > 0.5
+              ? '#ff2e88'
+              : '#ffb824'
+            : venue === 'arcade'
+            ? rng() > 0.5
+              ? '#00e5ff'
+              : '#a855f7'
+            : venue === 'computer_library'
+            ? rng() > 0.5
+              ? '#38bdf8'
+              : '#10b981'
+            : venue === 'pharmacy'
+            ? '#10b981'
+            : h > 30 || rng() < 0.55
+            ? NEON_PALETTE[Math.floor(rng() * NEON_PALETTE.length)]
+            : undefined;
+
+        tryPlace(bx + ox, bz + oz, w, d, h, 0, style, roofKind, true, venue, neonColor);
+      }
+
+      // Inner courtyard centerpiece tower if space permits
+      tryPlace(
+        bx,
+        bz,
+        16 + rng() * 6,
+        16 + rng() * 6,
+        28 + rng() * 24,
+        0,
+        COMMERCIAL_STYLES[Math.floor(rng() * COMMERCIAL_STYLES.length)],
+        'spire',
+        true,
+        d1Venues[(ci + ri) % d1Venues.length],
+        NEON_PALETTE[(ci + ri) % NEON_PALETTE.length]
+      );
+    }
+  }
+
+  // --- DISTRICT 2: DENSE RESIDENTIAL SECTORS (Varied Height Panelkas + Cyber Libraries & Shops) ---
+  const d2UpCols = [58, 170, 280, 388];
+  const d2UpRows = [-600, -415];
+  for (let ci = 0; ci < d2UpCols.length; ci++) {
+    for (let ri = 0; ri < d2UpRows.length; ri++) {
+      const bx = d2UpCols[ci];
+      const bz = d2UpRows[ri];
+
+      // 3-tier bunched residential towers (varying from 14m to 52m high-rises!)
+      for (const slot of [-26, 0, 26]) {
+        const w = slot === 0 ? 13 : 15 + rng() * 4;
+        const d = slot === 0 ? 22 : 44 + rng() * 14;
+        const h =
+          slot === 0
+            ? 10 + rng() * 12 // low courtyard library/arcade/shop
+            : 16 + Math.floor(rng() * 8) * 4.5; // dramatic 16m to 52m stepped residential blocks!
+        const style =
+          slot === 0
+            ? COMMERCIAL_STYLES[(ci + ri) % COMMERCIAL_STYLES.length]
+            : PANELKA_STYLES[(ci + ri * 2 + (slot > 0 ? 1 : 0)) % PANELKA_STYLES.length];
+        const venue: VenueKind =
+          slot === 0
+            ? (ci + ri) % 2 === 0
+              ? 'computer_library'
+              : 'arcade'
+            : 'none';
+        const neon =
+          venue === 'computer_library'
+            ? '#38bdf8'
+            : venue === 'arcade'
+            ? '#a855f7'
+            : h > 36
+            ? NEON_PALETTE[(ci + ri) % NEON_PALETTE.length]
+            : undefined;
+        tryPlace(
+          bx + slot,
+          bz + (slot === 0 ? (ri === 0 ? -24 : 24) : 0),
+          w,
+          d,
+          h,
+          0,
+          style,
+          h > 40 ? 'spire' : 'flat',
+          slot === 0,
+          venue,
+          neon
+        );
+      }
+      // Courtyard south/north infill building
+      tryPlace(
+        bx,
+        bz + (ri === 0 ? 34 : -34),
+        16,
+        13,
+        11 + rng() * 8,
+        0,
+        'commercial_cream',
+        'mansard',
+        true,
+        'computer_library',
+        '#00e5ff'
+      );
+    }
+  }
+
+  // Lower-East residential sectors (x: 320..625, z: -260..0)
+  const d2LowCols = [372, 478, 578];
+  const d2LowRows = [-195, -65];
+  for (let ci = 0; ci < d2LowCols.length; ci++) {
+    for (let ri = 0; ri < d2LowRows.length; ri++) {
+      const bx = d2LowCols[ci];
+      const bz = d2LowRows[ri];
+      for (const slot of [-24, 24]) {
+        const w = 15 + rng() * 4;
+        const d = 36 + rng() * 10;
+        const h = 15 + Math.floor(rng() * 7) * 4.5; // 15m..46m varied heights!
+        const style =
+          PANELKA_STYLES[(ci * 2 + ri + (slot > 0 ? 2 : 0)) % PANELKA_STYLES.length];
+        tryPlace(
+          bx + slot,
+          bz,
+          w,
+          d,
+          h,
+          0,
+          style,
+          h > 36 ? 'spire' : 'flat',
+          false,
+          'none',
+          h > 32 ? '#00e5ff' : undefined
+        );
+      }
+      // Tightly nestled corner shop/arcade between panelka slabs
+      tryPlace(
+        bx,
+        bz + (ri === 0 ? -16 : 16),
+        13,
+        14,
+        10 + rng() * 8,
+        0,
+        COMMERCIAL_STYLES[(ci + ri * 3) % COMMERCIAL_STYLES.length],
+        'mansard',
+        true,
+        ci % 2 === 0 ? 'arcade' : 'casino',
+        ci % 2 === 0 ? '#a855f7' : '#ffb824'
+      );
+    }
+  }
+
+  // Mid Sector 2 & Northern Strip Neon Nightlife / Computer Libraries / High-Rises
+  const midSector2Spots: [number, number, number, number, number, BuildingStyle, VenueKind, string][] = [
+    [168, -245, 22, 16, 26, 'commercial_ochre', 'casino', '#ffb824'],
+    [225, -195, 17, 28, 42, 'panelka_sand', 'computer_library', '#38bdf8'],
+    [268, -110, 22, 18, 22, 'commercial_mint', 'arcade', '#00e5ff'],
+    [245, -45, 20, 16, 14, 'commercial_slate', 'computer_library', '#10b981'],
+    [52, -260, 18, 22, 34, 'panelka_rose', 'nightlife', '#ff2e88'],
+    [52, -735, 24, 16, 24, 'panelka_cobalt', 'none', '#00e5ff'],
+    [165, -735, 26, 16, 36, 'panelka_teal', 'arcade', '#a855f7'],
+    [285, -735, 24, 16, 18, 'panelka_grey', 'none', '#38bdf8'],
+    [205, -130, 16, 16, 32, 'commercial_burgundy', 'casino', '#ff2e88'],
+    [275, -195, 16, 18, 16, 'commercial_cream', 'computer_library', '#38bdf8'],
+  ];
+  for (const [mx, mz, w, d, h, st, venue, neon] of midSector2Spots) {
+    tryPlace(
+      mx,
+      mz,
+      w,
+      d,
+      h,
+      0,
+      st,
+      h > 34 ? 'spire' : st.startsWith('commercial') ? 'mansard' : 'flat',
+      st.startsWith('commercial') || venue !== 'none',
+      venue,
+      neon
+    );
+  }
+
+  // Far NE 45°-rotated Residential Sector blocks (tightly clustered multi-height towers!)
+  const neCenter = { x: 575, z: -420 };
+  const angle45 = Math.PI * 0.25;
+  const localOffsets: [number, number, number, BuildingStyle][] = [
+    [-46, -46, 38, 'panelka_grey'],
+    [46, -46, 22, 'panelka_cobalt'],
+    [-46, 46, 48, 'panelka_sand'],
+    [46, 46, 18, 'panelka_rose'],
+    [-12, -46, 28, 'panelka_teal'],
+    [12, 46, 32, 'panelka_grey'],
+    [-46, 0, 15, 'commercial_ochre'],
+    [46, 0, 26, 'commercial_slate'],
+  ];
+  for (const [lx, lz, h, st] of localOffsets) {
+    const rx = neCenter.x + lx * Math.cos(angle45) - lz * Math.sin(angle45);
+    const rz = neCenter.z + lx * Math.sin(angle45) + lz * Math.cos(angle45);
+    tryPlace(
+      rx,
+      rz,
+      16,
+      28,
+      h,
+      angle45,
+      st,
+      h > 36 ? 'spire' : 'flat',
+      st.startsWith('commercial'),
+      st.startsWith('commercial') ? 'computer_library' : 'none',
+      h > 30 ? '#00e5ff' : undefined
+    );
+  }
+
+  // --- DISTRICT 3: MILITARY BUNKER GARRISON / OPERATION SITE (SW) ---
+  const bunkerSpecs: [number, number, number, number, number, number, BuildingStyle][] = [
+    [-465, 285, 30, 20, 11, -0.35, 'military_bunker'],
+    [-390, 345, 26, 18, 9, -0.35, 'military_bunker'],
+    [-505, 435, 34, 20, 14, 0.25, 'military_bunker'],
+    [-345, 465, 26, 20, 16, -0.5, 'military_bunker'],
+    [-555, 330, 22, 16, 9, 0.1, 'industrial_concrete'],
+    [-435, 515, 28, 14, 8, -0.15, 'military_bunker'],
+    [-295, 265, 20, 14, 12, -0.4, 'industrial_concrete'],
+    [-525, 245, 22, 16, 10, 0.2, 'military_bunker'],
+    [-365, 225, 18, 16, 15, -0.3, 'industrial_concrete'],
+  ];
+  for (const [bx, bz, w, d, h, rot, st] of bunkerSpecs) {
+    tryPlace(bx, bz, w, d, h, rot, st, 'flat', false, 'none', '#ff4d4d');
+  }
+
+  // --- PRISON HOLDING FACILITY (REINSTACH) (South-Central) ---
+  const prisonSpecs: [number, number, number, number, number, number][] = [
+    [-135, 380, 40, 14, 13, 0.35],
+    [-110, 455, 44, 15, 18, 0.35],
+    [-150, 520, 36, 14, 11, 0.35],
+    [-58, 495, 16, 34, 15, 0.0],
+    [-185, 445, 14, 26, 12, 0.2],
+  ];
+  for (const [bx, bz, w, d, h, rot] of prisonSpecs) {
+    tryPlace(bx, bz, w, d, h, rot, 'prison_block', 'flat', false, 'none');
+  }
+
+  // --- DISTRICT 4: DENSE URBAN ST., INDUSTRIAL RAILYARD & SHIPPING DOCKS (SE) ---
+  const industrialSpecs: [number, number, number, number, number, number, BuildingStyle, BuildingSpec['roofKind'], VenueKind, string | undefined][] = [
+    [325, 230, 30, 16, 16, 0, 'industrial_warehouse', 'gabled', 'arcade', '#00e5ff'],
+    [405, 230, 24, 16, 28, 0, 'commercial_burgundy', 'flat', 'casino', '#ff2e88'],
+    [475, 230, 22, 16, 14, 0, 'commercial_slate', 'mansard', 'computer_library', '#38bdf8'],
+    [555, 230, 38, 18, 13, 0, 'industrial_warehouse', 'gabled', 'none', undefined],
+    [655, 230, 28, 18, 22, 0, 'industrial_concrete', 'flat', 'none', '#ffb824'],
+    [345, 575, 44, 20, 15, -0.1, 'industrial_warehouse', 'gabled', 'none', undefined],
+    [560, 575, 46, 22, 18, -0.1, 'dock_shed', 'gabled', 'none', '#00e5ff'],
+    [670, 540, 30, 18, 12, -0.2, 'dock_shed', 'gabled', 'none', undefined],
+    [335, 465, 34, 15, 11, 0, 'industrial_concrete', 'flat', 'none', undefined],
+    [565, 465, 36, 15, 14, 0, 'dock_shed', 'gabled', 'none', undefined],
+    [675, 355, 26, 18, 24, 0, 'industrial_warehouse', 'gabled', 'none', '#ffb824'],
+  ];
+  for (const [bx, bz, w, d, h, rot, style, rk, venue, neon] of industrialSpecs) {
+    tryPlace(bx, bz, w, d, h, rot, style, rk, venue !== 'none', venue, neon);
+  }
+
+  // --- INFILL URBAN QUADRANTS AROUND CENTRAL TRANSIT HUBS & AVENUES (Fill every empty pocket!) ---
+  const infillSpots: [number, number, number, number, number, BuildingStyle, VenueKind, string][] = [
+    [-165, 105, 22, 16, 28, 'commercial_ochre', 'casino', '#ffb824'],
+    [-215, 65, 18, 16, 44, 'commercial_slate', 'computer_library', '#00e5ff'],
+    [-265, 65, 20, 16, 18, 'commercial_brick', 'arcade', '#a855f7'],
+    [-70, 240, 20, 18, 24, 'commercial_slate', 'arcade', '#00e5ff'],
+    [-135, 195, 18, 16, 36, 'commercial_burgundy', 'casino', '#ff2e88'],
+    [70, 215, 22, 16, 32, 'commercial_mint', 'computer_library', '#38bdf8'],
+    [135, 225, 18, 16, 16, 'commercial_cream', 'nightlife', '#ff2e88'],
+    [155, 290, 20, 18, 26, 'panelka_sand', 'arcade', '#a855f7'],
+    [75, 345, 18, 24, 40, 'panelka_rose', 'none', '#00e5ff'],
+    [135, 425, 20, 20, 18, 'panelka_cobalt', 'computer_library', '#38bdf8'],
+    [75, 515, 18, 22, 30, 'panelka_teal', 'none', '#10b981'],
+    [135, 575, 22, 18, 14, 'commercial_ochre', 'casino', '#ffb824'],
+    [-335, 625, 24, 16, 14, 'industrial_concrete', 'none', '#ff4d4d'],
+    [225, 130, 18, 18, 22, 'commercial_brick', 'nightlife', '#ff2e88'],
+    [275, 130, 18, 18, 35, 'panelka_cobalt', 'computer_library', '#00e5ff'],
+  ];
+  for (const [mx, mz, w, d, h, st, venue, neon] of infillSpots) {
+    tryPlace(
+      mx,
+      mz,
+      w,
+      d,
+      h,
+      0,
+      st,
+      h > 35 ? 'spire' : st.startsWith('commercial') ? 'mansard' : 'flat',
+      st.startsWith('commercial') || venue !== 'none',
+      venue,
+      neon
+    );
+  }
+
+  return buildings;
+}
+
+export const BUILDINGS: BuildingSpec[] = generateCityBuildings();
+
+// =========================================================================
+// RUSSIAN CYRILLIC NEON BILLBOARD SITES ALL AROUND THE ISLAND
+// =========================================================================
+function buildBillboardSites(): BillboardSpec[] {
+  const candidates: [number, number, number, number, number][] = [
+    // Central Reliquary Approaches & Avenues
+    [-45, -108, 0.25, 13.5, 11.5],
+    [45, -108, -0.25, 13.5, 11.5],
+    [-45, 118, Math.PI - 0.2, 13.0, 11.0],
+    [48, 124, Math.PI + 0.25, 13.0, 11.0],
+    [-118, -32, Math.PI * 0.5, 12.5, 10.5],
+    [118, 32, -Math.PI * 0.5, 12.5, 10.5],
+    // District 1 Commercial, Casinos, Arcades & Shopping Alleys
+    [-260, -108, 0, 14.0, 12.0],
+    [-480, -108, 0, 13.5, 11.5],
+    [-380, -295, Math.PI * 0.5, 13.5, 11.0],
+    [-590, -305, 0, 12.5, 10.5],
+    [-255, -430, -Math.PI * 0.5, 14.0, 12.0],
+    [-485, -550, 0.2, 13.0, 11.0],
+    [-160, -670, 0, 13.5, 11.5],
+    [-705, -200, Math.PI * 0.5, 12.5, 10.5],
+    // District 2 Residential Sectors & Parks
+    [60, -355, -Math.PI * 0.5, 13.0, 11.0],
+    [172, -550, 0, 13.0, 11.0],
+    [282, -460, Math.PI, 12.5, 10.5],
+    [388, -295, 0, 13.5, 11.5],
+    [535, -185, -Math.PI * 0.5, 12.5, 10.5],
+    [545, -495, Math.PI * 0.25, 13.0, 11.0],
+    // District 3 Military Road, Prison & South Avenues
+    [-290, 95, 0.4, 12.0, 10.0],
+    [-82, 295, -Math.PI * 0.5, 12.5, 10.5],
+    [82, 345, Math.PI * 0.5, 13.0, 11.0],
+    [-125, 650, Math.PI, 12.5, 10.5],
+    // District 4 Dense Urban St., Railyard & Docks
+    [350, 262, 0, 13.5, 11.5],
+    [595, 262, 0, 13.5, 11.5],
+    [435, 550, Math.PI, 13.0, 11.0],
+    [695, 420, -Math.PI * 0.5, 12.5, 10.5],
+    // Extra Prominent Futuristic & Retrofuturistic Skyline Billboards along Fast Boulevards
+    [-34, -230, 0.15, 14.5, 12.5],
+    [36, -245, -0.15, 14.5, 12.5],
+    [-36, 235, Math.PI - 0.12, 14.0, 12.0],
+    [36, 250, Math.PI + 0.12, 14.0, 12.0],
+    [-215, -38, Math.PI * 0.5, 14.0, 12.0],
+    [220, 38, -Math.PI * 0.5, 14.0, 12.0],
+    [-420, 38, -Math.PI * 0.5, 13.5, 11.5],
+    [340, -38, Math.PI * 0.5, 14.0, 12.0],
+    [-320, -560, 0.18, 14.0, 12.0],
+    [245, -340, -0.2, 13.5, 11.5],
+    [465, -340, 0.2, 13.5, 11.5],
+    [-195, 415, 0.25, 13.5, 11.5],
+    [215, 425, -0.25, 13.5, 11.5],
+    [580, 95, -Math.PI * 0.5, 14.0, 12.0],
+  ];
+
+  const out: BillboardSpec[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const [mx, mz, rotY, height, width] = candidates[i];
+    const x = m2w(mx);
+    const z = m2w(mz);
+    if (isNearAnyRoad(x, z, 2.2)) continue;
+    if (isNearMetroTrack(x, z, 8.0)) continue;
+    out.push({ x, z, rotY, height, width, variant: i % 16 });
+  }
+  return out;
+}
+
+export const BILLBOARD_SITES: BillboardSpec[] = buildBillboardSites();
+
+// =========================================================================
+// LOCATION-ASSIGNED PEDESTRIAN ZONES (Populates EVERY part of the island!)
+// =========================================================================
+export const PEDESTRIAN_ZONES: PedestrianZoneSpec[] = [
+  // Central Reliquary & Cathedrals
+  { id: 'pz_reliquary_n', locationName: 'Central Reliquary North Plaza', x: m2w(0), z: m2w(-118), radius: 22, count: 20 },
+  { id: 'pz_reliquary_s', locationName: 'Central Reliquary South Plaza', x: m2w(0), z: m2w(122), radius: 22, count: 20 },
+  { id: 'pz_west_cath', locationName: 'Western Cathedral Square', x: m2w(-140), z: m2w(-72), radius: 26, count: 18 },
+  { id: 'pz_north_cath', locationName: 'Northern Cathedral Square', x: m2w(84), z: m2w(-168), radius: 26, count: 18 },
+  { id: 'pz_soviet_mon', locationName: 'Soviet Monument Plaza', x: m2w(148), z: m2w(-62), radius: 24, count: 18 },
+  { id: 'pz_transit_s', locationName: 'Transit Hub South', x: m2w(-85), z: m2w(165), radius: 22, count: 18 },
+  { id: 'pz_transit_e', locationName: 'Transit Hub East', x: m2w(145), z: m2w(115), radius: 22, count: 18 },
+  // District 1 Commercial, Casinos, Arcades & Computer Libraries (Dense nightlife crowds!)
+  { id: 'pz_d1_casino_row', locationName: 'District 1 Casino Row', x: m2w(-265), z: m2w(-190), radius: 38, count: 26 },
+  { id: 'pz_d1_arcade_strip', locationName: 'District 1 Cyber Arcade Strip', x: m2w(-375), z: m2w(-310), radius: 38, count: 26 },
+  { id: 'pz_d1_library_hub', locationName: 'District 1 Computer Library Plaza', x: m2w(-155), z: m2w(-430), radius: 36, count: 24 },
+  { id: 'pz_d1_west_shops', locationName: 'District 1 West Shopping Alleys', x: m2w(-595), z: m2w(-190), radius: 36, count: 22 },
+  { id: 'pz_d1_nw_promenade', locationName: 'NW Promenade Nightlife', x: m2w(-595), z: m2w(-430), radius: 36, count: 22 },
+  { id: 'pz_d1_north_alleys', locationName: 'Northern Shopping Alleys', x: m2w(-375), z: m2w(-662), radius: 36, count: 20 },
+  { id: 'pz_d1_checkpoint', locationName: 'Northern Checkpoint', x: m2w(-155), z: m2w(-740), radius: 28, count: 16, isGuardZone: true },
+  // District 2 Brick Apartments, Residential Sectors & Parks
+  { id: 'pz_d2_apt_nw', locationName: 'Sector 2 Brick Apartments NW', x: m2w(170), z: m2w(-415), radius: 38, count: 24 },
+  { id: 'pz_d2_apt_n', locationName: 'Sector 2 Brick Apartments North', x: m2w(280), z: m2w(-600), radius: 38, count: 22 },
+  { id: 'pz_d2_park_mid', locationName: 'Sector 2 Central Park Walkways', x: m2w(245), z: m2w(-160), radius: 34, count: 20 },
+  { id: 'pz_d2_east_res', locationName: 'Sector 2 Lower East Apartments', x: m2w(478), z: m2w(-195), radius: 38, count: 22 },
+  { id: 'pz_d2_east_low', locationName: 'Sector 2 South-East Brick Flats', x: m2w(478), z: m2w(-65), radius: 34, count: 20 },
+  { id: 'pz_d2_ne_ring', locationName: 'NE Angled Residential Ring', x: m2w(575), z: m2w(-420), radius: 40, count: 22 },
+  // District 3 Military Garrison, Prison Reinstach & South Residentials
+  { id: 'pz_d3_bunker', locationName: 'Military Bunker Garrison', x: m2w(-425), z: m2w(395), radius: 38, count: 20, isGuardZone: true },
+  { id: 'pz_d3_west_gate', locationName: 'Western Patrol Sector', x: m2w(-520), z: m2w(140), radius: 30, count: 14, isGuardZone: true },
+  { id: 'pz_prison', locationName: 'Reinstach Prison Perimeter', x: m2w(-120), z: m2w(455), radius: 38, count: 18, isGuardZone: true },
+  { id: 'pz_south_infill', locationName: 'South Avenue Neighborhood', x: m2w(105), z: m2w(425), radius: 36, count: 20 },
+  // District 4 Dense Urban St., Railyard & Shipping Docks
+  { id: 'pz_d4_urban_st', locationName: 'Dense Urban Street Nightlife', x: m2w(420), z: m2w(230), radius: 36, count: 22 },
+  { id: 'pz_d4_railyard', locationName: 'Industrial Railyard Workers', x: m2w(460), z: m2w(460), radius: 42, count: 22, isWorkerZone: true },
+  { id: 'pz_d4_docks', locationName: 'Shipping Docks Crew', x: m2w(500), z: m2w(660), radius: 42, count: 20, isWorkerZone: true },
+];
+
+// =========================================================================
+// FAST SPATIAL COLLISION WORLD
+// =========================================================================
+export interface LowCircleLedge {
+  cx: number;
+  cz: number;
+  r: number;
+  height: number;
+}
+
+export interface LowBoxLedge {
+  cx: number;
+  cz: number;
+  hx: number;
+  hz: number;
+  cos: number;
+  sin: number;
+  radius: number;
+  height: number;
+}
+
+export class CollisionWorld {
+  public readonly boxes: ColliderBox[] = [];
+  public readonly circles: { cx: number; cz: number; r: number }[] = [];
+  public readonly lowCircleLedges: LowCircleLedge[] = [];
+  public readonly lowBoxLedges: LowBoxLedge[] = [];
+
+  addBox(cx: number, cz: number, w: number, d: number, rotY = 0) {
+    const hx = w * 0.5;
+    const hz = d * 0.5;
+    this.boxes.push({
+      cx,
+      cz,
+      hx,
+      hz,
+      cos: Math.cos(-rotY),
+      sin: Math.sin(-rotY),
+      radius: Math.hypot(hx, hz),
+    });
+  }
+
+  addCircle(cx: number, cz: number, r: number) {
+    this.circles.push({ cx, cz, r });
+  }
+
+  addLowCircleLedge(cx: number, cz: number, r: number, height: number) {
+    this.lowCircleLedges.push({ cx, cz, r, height });
+  }
+
+  addLowBoxLedge(cx: number, cz: number, w: number, d: number, rotY = 0, height = 0.42) {
+    const hx = w * 0.5;
+    const hz = d * 0.5;
+    this.lowBoxLedges.push({
+      cx,
+      cz,
+      hx,
+      hz,
+      cos: Math.cos(-rotY),
+      sin: Math.sin(-rotY),
+      radius: Math.hypot(hx, hz),
+      height,
+    });
+  }
+
+  /**
+   * Samples driveable low ledges (curbed plazas, roundabout islands, stepped monuments)
+   * that are low enough for the car to drive up and over with a bump / speed-based air launch!
+   */
+  sampleLedgeHeight(x: number, z: number): { height: number; nx: number; nz: number } {
+    let maxH = 0;
+    let outNx = 0;
+    let outNz = 0;
+
+    for (let i = 0; i < this.lowCircleLedges.length; i++) {
+      const lc = this.lowCircleLedges[i];
+      const dx = x - lc.cx;
+      const dz = z - lc.cz;
+      const d2 = dx * dx + dz * dz;
+      const rampOuter = lc.r + 0.65;
+      if (d2 < rampOuter * rampOuter) {
+        const d = Math.sqrt(d2);
+        // Smooth chamfered ramp edge over 0.65m so tires roll up naturally at any speed
+        const t = d <= lc.r ? 1.0 : Math.max(0, 1.0 - (d - lc.r) / 0.65);
+        const h = lc.height * t;
+        if (h > maxH) {
+          maxH = h;
+          if (d > 1e-4) {
+            outNx = dx / d;
+            outNz = dz / d;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < this.lowBoxLedges.length; i++) {
+      const lb = this.lowBoxLedges[i];
+      const dx = x - lb.cx;
+      const dz = z - lb.cz;
+      const maxR = lb.radius + 0.75;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const lx = dx * lb.cos - dz * lb.sin;
+      const lz = dx * lb.sin + dz * lb.cos;
+      const ox = Math.abs(lx) - lb.hx;
+      const oz = Math.abs(lz) - lb.hz;
+      const outsideDist = Math.max(ox, oz);
+      if (outsideDist < 0.65) {
+        const t = outsideDist <= 0 ? 1.0 : Math.max(0, 1.0 - outsideDist / 0.65);
+        const h = lb.height * t;
+        if (h > maxH) {
+          maxH = h;
+          let lnx = 0;
+          let lnz = 0;
+          if (ox > oz) lnx = lx >= 0 ? 1 : -1;
+          else lnz = lz >= 0 ? 1 : -1;
+          outNx = lnx * lb.cos + lnz * lb.sin;
+          outNz = -lnx * lb.sin + lnz * lb.cos;
+        }
+      }
+    }
+
+    return { height: maxH, nx: outNx, nz: outNz };
+  }
+
+  resolveCircle(
+    x: number,
+    z: number,
+    carRadius: number
+  ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
+    let px = x;
+    let pz = z;
+    let hit = false;
+    let outNx = 0;
+    let outNz = 0;
+
+    // 1. Solid circular barriers (monuments, cathedral cores, tall structures!)
+    for (let i = 0; i < this.circles.length; i++) {
+      const c = this.circles[i];
+      const dx = px - c.cx;
+      const dz = pz - c.cz;
+      const minD = c.r + carRadius;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD * minD) {
+        const d = Math.sqrt(d2);
+        const nx = d > 1e-5 ? dx / d : 1;
+        const nz = d > 1e-5 ? dz / d : 0;
+        const pen = minD - d;
+        px += nx * pen;
+        pz += nz * pen;
+        outNx = nx;
+        outNz = nz;
+        hit = true;
+      }
+    }
+
+    // 2. Oriented bounding boxes (buildings, bridge guardrails, parked cars, viaduct piers!)
+    for (let i = 0; i < this.boxes.length; i++) {
+      const b = this.boxes[i];
+      const dx = px - b.cx;
+      const dz = pz - b.cz;
+      const maxR = b.radius + carRadius;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+
+      const clampedX = Math.max(-b.hx, Math.min(b.hx, lx));
+      const clampedZ = Math.max(-b.hz, Math.min(b.hz, lz));
+
+      const diffX = lx - clampedX;
+      const diffZ = lz - clampedZ;
+      const dist2 = diffX * diffX + diffZ * diffZ;
+
+      if (dist2 < carRadius * carRadius) {
+        let localNx = 0;
+        let localNz = 0;
+        let pen = 0;
+
+        if (dist2 > 1e-6) {
+          const dist = Math.sqrt(dist2);
+          localNx = diffX / dist;
+          localNz = diffZ / dist;
+          pen = carRadius - dist;
+        } else {
+          const penX = b.hx - Math.abs(lx);
+          const penZ = b.hz - Math.abs(lz);
+          if (penX < penZ) {
+            localNx = lx >= 0 ? 1 : -1;
+            pen = penX + carRadius;
+          } else {
+            localNz = lz >= 0 ? 1 : -1;
+            pen = penZ + carRadius;
+          }
+        }
+
+        const wNx = localNx * b.cos + localNz * b.sin;
+        const wNz = -localNx * b.sin + localNz * b.cos;
+
+        px += wNx * pen;
+        pz += wNz * pen;
+        outNx = wNx;
+        outNz = wNz;
+        hit = true;
+      }
+    }
+
+    const surf = getSurfaceAt(px, pz);
+    if (surf === 'water') {
+      const d = Math.hypot(px, pz) + 1e-6;
+      const nx = -px / d;
+      const nz = -pz / d;
+      px += nx * 1.4;
+      pz += nz * 1.4;
+      outNx = nx;
+      outNz = nz;
+      hit = true;
+    }
+
+    return { x: px, z: pz, hit, nx: outNx, nz: outNz };
+  }
+}
