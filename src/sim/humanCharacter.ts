@@ -22,7 +22,11 @@ export type OutfitStyleType =
   // Distinct Transit & Civic Uniforms
   | 'metro_worker'
   | 'transit_security'
-  | 'rail_engineer';
+  | 'rail_engineer'
+  // Grand Archipelago Factions & Station Staff (reusing exact same HumanRig!)
+  | 'soviet_soldier'
+  | 'pow_prisoner'
+  | 'station_barista';
 
 export type CommuterActivityType = 'none' | 'newspaper' | 'phone' | 'cigarette';
 
@@ -34,6 +38,8 @@ export interface HumanPoseParams {
   railSway?: number;
   windStrength?: number; // 0.0 (still) .. 1.0+ (rainy outdoor gust)
   variantStyle?: number;
+  // Optional exact overhead strap handle target in rig.root local space (pre-heightScale, meters)
+  strapTargetLocal?: { x: number; y: number; z: number };
 }
 
 export interface HumanRig {
@@ -46,9 +52,13 @@ export interface HumanRig {
   leftShoulder: THREE.Bone;
   leftElbow: THREE.Bone;
   leftHandGrp: THREE.Group;
+  leftHandNormalMesh: THREE.Group;
+  leftHandStrapMesh: THREE.Group;
   rightShoulder: THREE.Bone;
   rightElbow: THREE.Bone;
   rightHandGrp: THREE.Group;
+  rightHandNormalMesh: THREE.Group;
+  rightHandStrapMesh: THREE.Group;
   leftHip: THREE.Bone;
   leftKnee: THREE.Bone;
   leftAnkle: THREE.Group;
@@ -71,18 +81,55 @@ export interface HumanRig {
   browRight: THREE.Object3D;
   // Per-rig GPU wind cloth shader uniform (smoothly matches indoor cabin vs outdoor gusts!)
   windUniform: { value: number };
-  // Lifelike commuter activity props (newspaper, glowing phone, cigarette + ember + rising smoke!)
+  // Lifelike commuter activity props (newspaper, glowing phone, strictly ONE cigarette + ember + rising smoke + ambient haze!)
   activity: CommuterActivityType;
   newspaperProp: THREE.Group | null;
   phoneProp: THREE.Group | null;
   cigaretteProp: THREE.Group | null;
   cigEmberMat: THREE.MeshStandardMaterial | null;
   smokePuffs: THREE.Sprite[];
+  ambientSmokeClouds: THREE.Sprite[];
   build: HumanBuildType;
   outfit: OutfitStyleType;
   heightScale: number;
   standingPelvisY: number;
   seatedPelvisY: number;
+}
+
+// Soft billowing wispy tobacco smoke cloud texture (cached ONCE globally — zero per-rig allocations!)
+let _sharedSmokeCloudTex: THREE.CanvasTexture | null = null;
+function getSmokeCloudTexture(): THREE.CanvasTexture {
+  if (_sharedSmokeCloudTex) return _sharedSmokeCloudTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
+  // Multi-lobe organic billowing smoke puffs with ultra-soft feathered falloff (never streaks or hard circles!)
+  const lobes: [number, number, number, number][] = [
+    [64, 64, 52, 0.34],
+    [48, 56, 36, 0.24],
+    [80, 60, 34, 0.22],
+    [60, 44, 32, 0.20],
+    [68, 78, 34, 0.18],
+    [42, 72, 26, 0.14],
+  ];
+  for (const [lx, ly, r, a] of lobes) {
+    const g = ctx.createRadialGradient(lx, ly, 2, lx, ly, r);
+    g.addColorStop(0, `rgba(218, 226, 236, ${a})`);
+    g.addColorStop(0.45, `rgba(196, 208, 222, ${a * 0.58})`);
+    g.addColorStop(0.78, `rgba(176, 190, 208, ${a * 0.16})`);
+    g.addColorStop(1, 'rgba(170, 185, 205, 0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(lx, ly, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _sharedSmokeCloudTex = tex;
+  return tex;
 }
 
 // =========================================================================
@@ -95,7 +142,7 @@ export const CLOTH_WIND_TIME_UNIFORM = { value: 0 };
 export function applyClothWindShader(
   mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
   windStrengthUniform: { value: number },
-  cacheTag = 'cloth-wind-pbr-v2'
+  cacheTag = 'cloth-wind-pbr-v3'
 ): void {
   mat.customProgramCacheKey = () => cacheTag;
   mat.onBeforeCompile = (shader) => {
@@ -106,11 +153,36 @@ export function applyClothWindShader(
       `attribute float aClothWind;\nuniform float uClothTime;\nuniform float uClothWind;\n` +
       shader.vertexShader;
 
+    // Analytical normal perturbation so traveling fabric waves catch live shifting specular light & shadows!
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <beginnormal_vertex>',
+      `#include <beginnormal_vertex>
+      {
+        float cwN = aClothWind * max(uClothWind, 0.16);
+        if (cwN > 0.0005) {
+          #ifdef USE_INSTANCING
+            vec3 wOrigN = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+          #else
+            vec3 wOrigN = vec3(modelMatrix[3][0], modelMatrix[3][1], modelMatrix[3][2]);
+          #endif
+          float wPhN = wOrigN.x * 0.37 + wOrigN.z * 0.53;
+          float gustN = 0.62 + 0.38 * sin(uClothTime * 1.45 + wPhN);
+          float ph1 = uClothTime * 5.2 - position.y * 11.2 + position.x * 7.2 + wPhN * 1.7;
+          float ph2 = uClothTime * 8.6 - position.y * 16.5 - position.z * 8.8 + wPhN * 2.3;
+          float ph3 = uClothTime * 3.4 + position.y * 6.8 + position.x * 11.0 + wPhN * 1.1;
+          float dRippleDy = (-11.2 * cos(ph1) + 16.5 * 0.46 * sin(ph2) + 6.8 * 0.28 * cos(ph3)) * gustN;
+          float dRippleDx = (7.2 * cos(ph1) + 11.0 * 0.28 * cos(ph3)) * gustN;
+          float nAmp = cwN * 0.054;
+          objectNormal = normalize(objectNormal + vec3(-dRippleDx * nAmp * 0.55, dRippleDy * nAmp * 0.42, dRippleDy * nAmp * 0.28));
+        }
+      }`
+    );
+
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
       {
-        float cw = aClothWind * uClothWind;
+        float cw = aClothWind * max(uClothWind, 0.16);
         if (cw > 0.0005) {
           #ifdef USE_INSTANCING
             vec3 wOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
@@ -119,15 +191,45 @@ export function applyClothWindShader(
           #endif
           float wPhase = wOrigin.x * 0.37 + wOrigin.z * 0.53;
           float gustEnv = 0.62 + 0.38 * sin(uClothTime * 1.45 + wPhase);
-          float w1 = sin(uClothTime * 5.6 - position.y * 10.5 + position.x * 6.5 + wPhase * 1.7);
-          float w2 = cos(uClothTime * 9.2 - position.y * 15.0 - position.z * 8.0 + wPhase * 2.3) * 0.48;
-          float w3 = sin(uClothTime * 3.1 + position.x * 4.0 + wPhase) * 0.32;
-          float ripple = (w1 + w2) * gustEnv;
-          transformed.z -= cw * (0.048 * gustEnv + 0.042 * ripple);
-          transformed.x += cw * (0.034 * ripple + 0.022 * w3);
-          transformed.y += cw * abs(ripple) * 0.014;
+          float w1 = sin(uClothTime * 5.2 - position.y * 11.2 + position.x * 7.2 + wPhase * 1.7);
+          float w2 = cos(uClothTime * 8.6 - position.y * 16.5 - position.z * 8.8 + wPhase * 2.3) * 0.46;
+          float w3 = sin(uClothTime * 3.4 + position.y * 6.8 + position.x * 11.0 + wPhase * 1.1) * 0.28;
+          float wMacro = sin(uClothTime * 2.25 + position.x * 3.8 + wPhase) * 0.34;
+          float ripple = (w1 + w2 + w3) * gustEnv;
+          transformed.z -= cw * (0.044 * gustEnv * uClothWind + 0.048 * ripple);
+          transformed.x += cw * (0.036 * ripple + 0.024 * wMacro);
+          transformed.y += cw * abs(ripple) * 0.015;
         }
       }`
+    );
+  };
+}
+
+/**
+ * Lightweight realistic human Subsurface Scattering (SSS) wrap-lighting & warm blood-terminator glow!
+ * Softens harsh CG shadow edges on cheekbones, nose tip, ears, lips & fingers under moody lighting.
+ */
+function applyHumanSkinShader(
+  mat: THREE.MeshPhysicalMaterial,
+  cacheTag = 'human-skin-sss-v1'
+): void {
+  mat.customProgramCacheKey = () => cacheTag;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      `
+      {
+        // Warm dermal translucency & velvety grazing skin scatter along shadow terminators
+        vec3 sssN = normalize(normal);
+        vec3 sssV = normalize(vViewPosition);
+        float ndotv = clamp(dot(sssN, sssV), 0.0, 1.0);
+        float rimWrap = pow(1.0 - ndotv, 2.4);
+        float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+        float terminatorMask = smoothstep(0.02, 0.34, luma) * (1.0 - smoothstep(0.32, 0.78, luma));
+        vec3 warmBloodTint = vec3(0.16, 0.048, 0.028);
+        gl_FragColor.rgb += warmBloodTint * (terminatorMask * 0.34 + rimWrap * luma * 0.28);
+      }
+      #include <dithering_fragment>`
     );
   };
 }
@@ -370,11 +472,13 @@ function buildSkinnedJacketAndSleevesGeo(
       : 1.02;
   const armThick = m.armThickBase * (outfit === 'puffer_jacket' ? 1.14 : 1.05);
 
-  const isLongCoat = outfit === 'trench_coat';
+  const isLongCoat = outfit === 'trench_coat' || outfit === 'soviet_soldier';
   const isMidCoat =
     outfit === 'hoodie_parka' ||
     outfit === 'cardigan_scarf' ||
-    outfit === 'metro_worker';
+    outfit === 'metro_worker' ||
+    outfit === 'pow_prisoner' ||
+    outfit === 'station_barista';
   const isBlazer = outfit === 'tailored_blazer' || outfit === 'transit_security';
   const isPuffer = outfit === 'puffer_jacket';
 
@@ -387,38 +491,38 @@ function buildSkinnedJacketAndSleevesGeo(
   const topY = waistY + m.torsoTopY;
   const hemBottomY = 0.95 - coatLen;
 
-  // 1. CONTINUOUS JACKET TORSO -> PELVIS -> FLOWING COAT SKIRT (17 smooth rings!)
+  // 1. CONTINUOUS JACKET TORSO -> PELVIS -> FLOWING COAT SKIRT (High-subdivision pure fabric drape!)
   const bodyRings: LoftRing[] = [];
-  const skirtSteps = 6;
+  const skirtSteps = 10;
   for (let i = 0; i < skirtSteps; i++) {
     const f = i / skirtSteps; // 0 = bottom hem, 1 = just below waist
     const tDown = 1 - f; // 1 = bottom hem, 0 = waist
     const y = THREE.MathUtils.lerp(hemBottomY, 0.95, f);
-    const flare = THREE.MathUtils.lerp(1.04, hemFlare, Math.pow(tDown, 1.15));
+    const flare = THREE.MathUtils.lerp(1.04, hemFlare, Math.pow(tDown, 1.12));
     bodyRings.push({
       y,
       rx: 0.168 * wScale * flare,
       rz: 0.126 * wScale * flare,
-      backBulge: 0.016 + tDown * 0.024,
-      frontBulge: 0.008 + tDown * 0.012,
-      foldAmp: 0.022 + tDown * (isLongCoat ? 0.072 : 0.052),
-      foldFreq: isLongCoat ? 9 : 7,
-      creaseAmp: 0.014,
-      windWeight: Math.pow(tDown, 1.25) * maxHemWind,
+      backBulge: 0.018 + tDown * 0.028,
+      frontBulge: 0.009 + tDown * 0.014,
+      foldAmp: 0.026 + tDown * (isLongCoat ? 0.095 : 0.068),
+      foldFreq: isLongCoat ? 10 : 8,
+      creaseAmp: 0.018,
+      windWeight: Math.pow(tDown, 1.18) * maxHemWind,
     });
   }
 
   if (isPuffer) {
     const ps = build === 'slender_female' ? 0.92 : build === 'stocky_heavy' ? 1.16 : 1.04;
     const pRings: LoftRing[] = [
-      { y: waistY + 0.01, rx: 0.184 * ps, rz: 0.142 * ps, frontBulge: 0.014, foldAmp: 0.022, foldFreq: 8, windWeight: 0.06 },
-      { y: waistY + 0.065, rx: 0.204 * ps, rz: 0.162 * ps, frontBulge: 0.02, foldAmp: 0.016, foldFreq: 6, windWeight: 0.03 },
-      { y: waistY + 0.115, rx: 0.186 * ps, rz: 0.144 * ps, foldAmp: 0.014, foldFreq: 6 },
-      { y: waistY + 0.185, rx: 0.214 * ps, rz: 0.168 * ps, frontBulge: 0.024, foldAmp: 0.016, foldFreq: 6 },
-      { y: waistY + 0.24, rx: 0.196 * ps, rz: 0.15 * ps, foldAmp: 0.014, foldFreq: 6 },
-      { y: waistY + 0.315, rx: 0.228 * ps, rz: 0.172 * ps, frontBulge: 0.024, backBulge: 0.016, foldAmp: 0.015, foldFreq: 6 },
-      { y: waistY + 0.375, rx: 0.218 * ps, rz: 0.154 * ps, foldAmp: 0.014, foldFreq: 5 },
-      { y: waistY + m.torsoTopY * 0.84, rx: (m.shoulderHalfW + 0.044), rz: 0.148 * ps, foldAmp: 0.014, foldFreq: 5 },
+      { y: waistY + 0.01, rx: 0.184 * ps, rz: 0.142 * ps, frontBulge: 0.014, foldAmp: 0.024, foldFreq: 8, windWeight: 0.08 },
+      { y: waistY + 0.065, rx: 0.204 * ps, rz: 0.162 * ps, frontBulge: 0.02, foldAmp: 0.018, foldFreq: 6, windWeight: 0.04 },
+      { y: waistY + 0.115, rx: 0.186 * ps, rz: 0.144 * ps, foldAmp: 0.016, foldFreq: 6 },
+      { y: waistY + 0.185, rx: 0.214 * ps, rz: 0.168 * ps, frontBulge: 0.024, foldAmp: 0.018, foldFreq: 6 },
+      { y: waistY + 0.24, rx: 0.196 * ps, rz: 0.15 * ps, foldAmp: 0.016, foldFreq: 6 },
+      { y: waistY + 0.315, rx: 0.228 * ps, rz: 0.172 * ps, frontBulge: 0.024, backBulge: 0.016, foldAmp: 0.017, foldFreq: 6 },
+      { y: waistY + 0.375, rx: 0.218 * ps, rz: 0.154 * ps, foldAmp: 0.016, foldFreq: 5 },
+      { y: waistY + m.torsoTopY * 0.84, rx: (m.shoulderHalfW + 0.044), rz: 0.148 * ps, foldAmp: 0.016, foldFreq: 5 },
       { y: topY - 0.035, rx: 0.176 * ps, rz: 0.118 * ps },
       { y: topY + 0.012, rx: 0.104 * ps, rz: 0.094 * ps },
     ];
@@ -426,20 +530,20 @@ function buildSkinnedJacketAndSleevesGeo(
   } else {
     const chestBulge = build === 'slender_female' ? 0.034 : build === 'stocky_heavy' ? 0.026 : 0.022;
     const upperRings: LoftRing[] = [
-      { y: waistY + 0.02, rx: 0.168 * wScale, rz: 0.124 * wScale, frontBulge: 0.01, foldAmp: 0.034, foldFreq: 7, creaseAmp: 0.016, windWeight: 0.08 },
-      { y: waistY + 0.1, rx: 0.166 * wScale, rz: 0.122 * wScale, frontBulge: 0.014, foldAmp: 0.028, foldFreq: 7, creaseAmp: 0.016, windWeight: 0.04 },
-      { y: waistY + 0.2, rx: 0.184 * wScale, rz: 0.132 * wScale, frontBulge: chestBulge, backBulge: 0.012, foldAmp: 0.022, foldFreq: 6 },
-      { y: waistY + 0.31, rx: 0.208 * wScale, rz: 0.138 * wScale, frontBulge: chestBulge * 0.9, backBulge: 0.016, foldAmp: 0.018, foldFreq: 5 },
+      { y: waistY + 0.02, rx: 0.168 * wScale, rz: 0.124 * wScale, frontBulge: 0.01, foldAmp: 0.04, foldFreq: 8, creaseAmp: 0.02, windWeight: 0.14 },
+      { y: waistY + 0.1, rx: 0.166 * wScale, rz: 0.122 * wScale, frontBulge: 0.014, foldAmp: 0.032, foldFreq: 8, creaseAmp: 0.018, windWeight: 0.08 },
+      { y: waistY + 0.2, rx: 0.184 * wScale, rz: 0.132 * wScale, frontBulge: chestBulge, backBulge: 0.012, foldAmp: 0.025, foldFreq: 7, windWeight: 0.04 },
+      { y: waistY + 0.31, rx: 0.208 * wScale, rz: 0.138 * wScale, frontBulge: chestBulge * 0.9, backBulge: 0.016, foldAmp: 0.02, foldFreq: 6 },
       // Draped extended shoulder mantel seamlessly covering top of arm sockets!
-      { y: waistY + m.shoulderY - 0.015, rx: m.shoulderHalfW + 0.038, rz: 0.13 * wScale, backBulge: 0.016, foldAmp: 0.018, foldFreq: 5 },
-      { y: waistY + m.shoulderY + 0.038, rx: m.shoulderHalfW + 0.028, rz: 0.116 * wScale, foldAmp: 0.014, foldFreq: 4 },
+      { y: waistY + m.shoulderY - 0.015, rx: m.shoulderHalfW + 0.038, rz: 0.13 * wScale, backBulge: 0.016, foldAmp: 0.02, foldFreq: 5 },
+      { y: waistY + m.shoulderY + 0.038, rx: m.shoulderHalfW + 0.028, rz: 0.116 * wScale, foldAmp: 0.016, foldFreq: 4 },
       { y: topY - 0.03, rx: 0.134 * wScale, rz: 0.094 * wScale },
       { y: topY + 0.014, rx: 0.088 * wScale, rz: 0.078 * wScale },
     ];
     bodyRings.push(...upperRings);
   }
 
-  const bodyGeo = buildDrapedLoft(bodyRings, 28, build === 'slender_female' ? 0.5 : 1.2);
+  const bodyGeo = buildDrapedLoft(bodyRings, 36, build === 'slender_female' ? 0.5 : 1.2);
   const bPos = bodyGeo.attributes.position;
   const bSkinIdx = new Uint16Array(bPos.count * 4);
   const bSkinWgt = new Float32Array(bPos.count * 4);
@@ -667,166 +771,233 @@ function buildSkinnedTrousersGeo(build: HumanBuildType): THREE.BufferGeometry {
 }
 
 /**
- * Photorealistic anatomically sculpted human head (64x48 high-res close-up mesh):
- * Captures subtle human curves, edges, creases & folds — supraorbital brow overhang,
- * glabella dip, orbital eye sockets & tear troughs, malar cheekbones & cheek hollows,
- * crisp jawline/gonion, sculpted nasal bridge/tip/alar wings/nostrils, philtrum groove,
- * Cupid's bow & full sculpted lips, oral commissures, nasolabial folds & chin crease!
+ * Ultra-high-precision, front-face-concentrated anatomical human head (96x72 mesh => ~220x160 facial density!):
+ * Exact spherical (lon, lat) UV & landmark lock with 2048x1024 pedFaceSkinMap / pedFaceMap!
+ * Sculpted anatomical landmarks:
+ *   - Eyes:       lon = ±0.365 rad, lat = +0.032 rad (crisp recessed orbital cavity + almond upper/lower eyelid folds + inner canthus)
+ *   - Eyebrows:   lon ∈ [±0.145, ±0.605], lat ≈ +0.21 rad (supraorbital brow ridge + glabella dip)
+ *   - Nose:       bridge -> tip (0, -0.215), crisp lateral nose planes, tucked alar wings (±0.135, -0.236), recessed nostrils (±0.088, -0.256)
+ *   - Philtrum:   twin ridges (±0.044) & groove (0, -0.34) leading into Cupid's bow (-0.392)
+ *   - Lips:       upper vermilion + white roll (-0.412), recessed parting seam (-0.445), full lower lip (-0.492), oral commissures (±0.225)
+ *   - Cheeks/Jaw: malar cheekbones, sub-malar hollows, nasolabial fold, labiomental crease (-0.595), sculpted chin (-0.755) & gonion jaw corner!
  */
 function createSculptedHeadGeometry(
   jawSlimness = 0.0,
-  radialSegs = 64,
-  heightSegs = 48
+  radialSegs = 96,
+  heightSegs = 72
 ): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, radialSegs, heightSegs);
-  geo.rotateY(-Math.PI * 0.5);
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
 
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const ax = Math.abs(x);
+  for (let iy = 0; iy <= heightSegs; iy++) {
+    const vRaw = iy / heightSegs; // 0 = top pole (+PI/2), 1 = bottom pole (-PI/2)
+    // Concentrate vertical mesh resolution across the front facial landmark band (lat ∈ [-0.85, +0.45])!
+    const latLin = (0.5 - vRaw) * Math.PI;
+    const lat = THREE.MathUtils.clamp(
+      latLin - 0.24 * Math.sin(latLin + 0.16) * Math.cos(latLin),
+      -Math.PI * 0.499,
+      Math.PI * 0.499
+    );
+    const cosLat = Math.cos(lat);
+    const sinLat = Math.sin(lat);
+    const vUv = 0.5 + lat / Math.PI; // exact spherical V matching textures.ts (py = (1 - vUv) * H)!
 
-    let sx = 0.0865;
-    const sy = 0.1125;
-    let sz = 0.1015;
+    for (let ix = 0; ix <= radialSegs; ix++) {
+      const uRaw = ix / radialSegs; // 0 -> -PI (back), 0.5 -> 0 (+Z front face!), 1 -> +PI (back)
+      const uAngle = (uRaw - 0.5) * Math.PI * 2;
+      // Concentrate horizontal mesh resolution ~2.2x denser across the front face (lon ≈ 0)!
+      const lon = uAngle - 0.38 * Math.sin(uAngle);
+      const uUv = 0.5 + lon / (Math.PI * 2); // exact spherical U matching textures.ts (px = uUv * W)!
 
-    // Natural occipital cranial fullness at the back of the skull
-    if (y > 0.06 && z < 0) {
-      sz += 0.011 * Math.sin(Math.min(1, y) * Math.PI * 0.5) * (-z);
+      const x = Math.sin(lon) * cosLat;
+      const y = sinLat;
+      const z = Math.cos(lon) * cosLat;
+      const ax = Math.abs(x);
+      const aLon = Math.abs(lon);
+
+      let sx = 0.0862;
+      const sy = 0.1128;
+      let sz = 0.1018;
+
+      // Natural cranial occipital fullness at rear of skull
+      if (y > 0.05 && z < 0) {
+        sz += 0.0115 * Math.sin(Math.min(1, y) * Math.PI * 0.5) * (-z);
+      }
+      // Realistic temporal hollowing above cheekbones on the sides of the forehead
+      if (y > 0.06 && y < 0.54 && ax > 0.56) {
+        const tempMask = Math.sin(THREE.MathUtils.clamp((y - 0.06) / 0.48, 0, 1) * Math.PI);
+        sx -= 0.0058 * tempMask * smoothstep(0.56, 0.88, ax);
+      }
+
+      // Tapered anatomical jawline, defined gonion jaw angle & submental chin curve
+      if (y < 0.10) {
+        const t = Math.min(1, (0.10 - y) / 1.10);
+        const jawNarrow = Math.pow(t, 1.16) * (0.31 + jawSlimness * 0.135);
+        const gonion =
+          Math.exp(-Math.pow((lat + 0.48) * 4.9, 2)) *
+          Math.exp(-Math.pow((aLon - 0.88) * 3.8, 2)) *
+          (1.0 - jawSlimness * 0.44);
+        sx *= 1.0 - jawNarrow + gonion * 0.058;
+        sz *= z > 0 ? 1.0 - t * 0.125 : 1.0 - t * 0.38;
+      }
+
+      let px = x * sx;
+      let py = y * sy;
+      let pz = z * sz;
+
+      // Exact anatomical front-face sculpting in (lon, lat) locked to 2048x1024 pedFaceSkinMap!
+      if (z > 0.14) {
+        // 1. Forehead bossing, supraorbital brow arch & central glabella depression
+        const foreheadBoss =
+          Math.exp(-Math.pow((lat - 0.44) * 3.7, 2)) * Math.exp(-Math.pow(lon * 2.0, 2));
+        const browArchLat = 0.195 + 0.042 * Math.exp(-Math.pow((aLon - 0.41) * 4.6, 2));
+        const browRidge =
+          Math.exp(-Math.pow((lat - browArchLat) * 9.8, 2)) *
+          Math.exp(-Math.pow((aLon - 0.34) * 3.2, 2));
+        const glabellaDip =
+          Math.exp(-Math.pow((lat - 0.13) * 12.0, 2)) * Math.exp(-Math.pow(lon * 11.5, 2));
+        pz += foreheadBoss * 0.0040 + browRidge * 0.0086 - glabellaDip * 0.0034;
+
+        // 2. Crisp recessed almond eye socket at EXACT (lon = ±0.365, lat = +0.032) + sculpted upper/lower eyelid rims!
+        const eLon = aLon - 0.365;
+        const eLat = lat - 0.032;
+        const almondTilt = eLat - eLon * 0.12;
+        const eyeSocket =
+          Math.exp(-Math.pow(almondTilt * 10.5, 2)) * Math.exp(-Math.pow(eLon * 6.4, 2));
+        const innerCanthus =
+          Math.exp(-Math.pow((lat - 0.015) * 18.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.215) * 16.0, 2));
+        // Raised supratarsal upper eyelid fold curving gracefully over the eyeball
+        const upperLidArc = 0.098 - Math.pow(eLon * 2.6, 2) * 0.045;
+        const upperLidFold =
+          Math.exp(-Math.pow((lat - upperLidArc) * 20.0, 2)) *
+          Math.exp(-Math.pow(eLon * 6.8, 2));
+        // Subtle lower eyelid pretarsal rim & tear-trough hollow beneath
+        const lowerLidRim =
+          Math.exp(-Math.pow((lat + 0.030 - Math.pow(eLon * 2.4, 2) * 0.025) * 24.0, 2)) *
+          Math.exp(-Math.pow(eLon * 7.2, 2));
+        const tearTrough =
+          Math.exp(-Math.pow((lat + 0.088 + (aLon - 0.30) * 0.14) * 17.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.34) * 6.5, 2));
+
+        pz +=
+          -eyeSocket * 0.0138 -
+          innerCanthus * 0.0046 +
+          upperLidFold * 0.0038 +
+          lowerLidRim * 0.0019 -
+          tearTrough * 0.0028;
+
+        // 3. Prominent zygomatic cheekbone planes tapering into natural sub-malar cheek hollows
+        const malarCheek =
+          Math.exp(-Math.pow((lat + 0.12) * 5.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.56) * 3.8, 2));
+        const cheekHollow =
+          Math.exp(-Math.pow((lat + 0.37) * 5.4, 2)) *
+          Math.exp(-Math.pow((aLon - 0.58) * 4.2, 2));
+        pz += malarCheek * 0.0098 - cheekHollow * 0.0044;
+        px += Math.sign(lon) * (malarCheek * 0.0056 - cheekHollow * 0.0030);
+
+        // 4. Precision sculpted human nose: radix dip, crisp dorsal bridge, defined tip, alar wings & dark nostril recesses!
+        const noseRadix =
+          Math.exp(-Math.pow((lat - 0.055) * 13.0, 2)) * Math.exp(-Math.pow(lon * 11.5, 2));
+        const noseDorsum =
+          Math.exp(-Math.pow((lat + 0.085) * 5.8, 2)) * Math.exp(-Math.pow(lon * 12.2, 2));
+        const noseTip =
+          Math.exp(-Math.pow((lat + 0.212) * 13.5, 2)) * Math.exp(-Math.pow(lon * 12.0, 2));
+        const columella =
+          Math.exp(-Math.pow((lat + 0.258) * 22.0, 2)) * Math.exp(-Math.pow(lon * 22.0, 2));
+        const alarWing =
+          Math.exp(-Math.pow((lat + 0.232) * 17.5, 2)) *
+          Math.exp(-Math.pow((aLon - 0.128) * 16.5, 2));
+        const alarCrease =
+          Math.exp(-Math.pow((lat + 0.236) * 18.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.168) * 22.0, 2));
+        const nostrilHollow =
+          Math.exp(-Math.pow((lat + 0.256) * 26.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.088) * 24.0, 2));
+
+        pz +=
+          noseDorsum * 0.0156 +
+          noseTip * 0.0158 +
+          columella * 0.0045 +
+          alarWing * 0.0064 -
+          noseRadix * 0.0028 -
+          alarCrease * 0.0024 -
+          nostrilHollow * 0.0058;
+        py -= noseTip * 0.0020;
+
+        // 5. Realistic nasolabial fold (subtle diagonal crease & upper cheek pillow)
+        const foldLon = 0.175 + THREE.MathUtils.clamp((-lat - 0.22) * 0.56, 0, 0.20);
+        const nasolabialCrease =
+          Math.exp(-Math.pow((aLon - foldLon) * 22.0, 2)) *
+          Math.exp(-Math.pow((lat + 0.365) * 7.2, 2));
+        const nasolabialRoll =
+          Math.exp(-Math.pow((aLon - (foldLon + 0.052)) * 15.0, 2)) *
+          Math.exp(-Math.pow((lat + 0.345) * 6.8, 2));
+        pz += nasolabialRoll * 0.0026 - nasolabialCrease * 0.0024;
+
+        // 6. Sculpted philtrum columns, Cupid's bow, crisp vermilion lips, parting seam & oral commissures!
+        const philtrumGroove =
+          Math.exp(-Math.pow((lat + 0.338) * 18.0, 2)) * Math.exp(-Math.pow(lon * 24.0, 2));
+        const philtrumRidge =
+          Math.exp(-Math.pow((lat + 0.338) * 17.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.046) * 26.0, 2));
+
+        const mouthMask = Math.exp(-Math.pow(lon * 4.8, 2));
+        const cupidArch = 0.018 * Math.exp(-Math.pow((aLon - 0.058) * 20.0, 2)) - 0.007 * Math.exp(-Math.pow(lon * 24.0, 2));
+        const upperLipLat = -0.412 + cupidArch - Math.pow(aLon * 2.2, 2) * 0.022;
+        const upperLip = Math.exp(-Math.pow((lat - upperLipLat) * 24.0, 2)) * mouthMask;
+        const upperWhiteRoll = Math.exp(-Math.pow((lat - (upperLipLat + 0.024)) * 34.0, 2)) * mouthMask;
+        const lipParting =
+          Math.exp(-Math.pow((lat + 0.445 + Math.pow(aLon * 2.1, 2) * 0.012) * 34.0, 2)) *
+          Math.exp(-Math.pow(lon * 4.5, 2));
+        const lowerLip =
+          Math.exp(-Math.pow((lat + 0.488 - Math.pow(aLon * 2.2, 2) * 0.014) * 20.0, 2)) *
+          Math.exp(-Math.pow(lon * 5.2, 2));
+        const mouthCorner =
+          Math.exp(-Math.pow((lat + 0.448) * 22.0, 2)) *
+          Math.exp(-Math.pow((aLon - 0.225) * 18.0, 2));
+
+        // 7. Labiomental chin crease & sculpted anatomical chin boss
+        const chinCrease =
+          Math.exp(-Math.pow((lat + 0.595) * 16.0, 2)) * Math.exp(-Math.pow(lon * 6.2, 2));
+        const chinBoss =
+          Math.exp(-Math.pow((lat + 0.755) * 7.8, 2)) * Math.exp(-Math.pow(lon * 4.8, 2));
+
+        pz +=
+          philtrumRidge * 0.0020 -
+          philtrumGroove * 0.0026 +
+          upperLip * 0.0098 +
+          upperWhiteRoll * 0.0014 +
+          lowerLip * 0.0096 -
+          lipParting * 0.0044 -
+          mouthCorner * 0.0038 -
+          chinCrease * 0.0038 +
+          chinBoss * 0.0118;
+      }
+
+      positions.push(px, py + 0.088, pz);
+      uvs.push(uUv, vUv);
     }
-    // Realistic temporal hollowing above cheekbones on the sides of the forehead
-    if (y > 0.06 && y < 0.52 && ax > 0.58) {
-      const tempMask = Math.sin(THREE.MathUtils.clamp((y - 0.06) / 0.46, 0, 1) * Math.PI);
-      sx -= 0.0056 * tempMask * smoothstep(0.58, 0.9, ax);
-    }
-
-    // Tapered jawline, distinct gonion (jaw angle) & realistic submental chin curve
-    if (y < 0.08) {
-      const t = Math.min(1, (0.08 - y) / 1.08);
-      const jawNarrow = Math.pow(t, 1.18) * (0.31 + jawSlimness * 0.13);
-      // Subtle mandibular jaw corner definition around y = -0.35..-0.58, |x| ~ 0.65
-      const gonion =
-        Math.exp(-Math.pow((y + 0.46) * 4.8, 2)) *
-        Math.exp(-Math.pow((ax - 0.64) * 4.5, 2)) *
-        (1.0 - jawSlimness * 0.42);
-      sx *= 1.0 - jawNarrow + gonion * 0.055;
-      sz *= z > 0 ? 1.0 - t * 0.13 : 1.0 - t * 0.37;
-    }
-
-    let px = x * sx;
-    let py = y * sy;
-    let pz = z * sz;
-
-    if (z > 0.18) {
-      // 1. Forehead bossing + subtle supraorbital brow ridge & central glabella furrow
-      const foreheadBoss =
-        Math.exp(-Math.pow((y - 0.42) * 3.8, 2)) * Math.exp(-Math.pow(x * 2.2, 2));
-      const browArchY = 0.205 + 0.03 * Math.exp(-Math.pow((ax - 0.35) * 4.0, 2));
-      const browRidge =
-        Math.exp(-Math.pow((y - browArchY) * 8.2, 2)) *
-        Math.exp(-Math.pow((ax - 0.28) * 3.1, 2));
-      const glabellaDip =
-        Math.exp(-Math.pow((y - 0.15) * 11.0, 2)) * Math.exp(-Math.pow(x * 11.5, 2));
-      pz += foreheadBoss * 0.0038 + browRidge * 0.0092 - glabellaDip * 0.0034;
-
-      // 2. Deeply recessed orbital sockets, upper eyelid crease & lower tear-trough hollow
-      const eyeSocket =
-        Math.exp(-Math.pow((y - 0.03) * 8.0, 2)) *
-        Math.exp(-Math.pow((ax - 0.332) * 5.8, 2));
-      const tearTrough =
-        Math.exp(-Math.pow((y + 0.068 + (ax - 0.26) * 0.12) * 15.5, 2)) *
-        Math.exp(-Math.pow((ax - 0.31) * 6.2, 2));
-      const upperHood =
-        Math.exp(-Math.pow((y - 0.115) * 14.0, 2)) *
-        Math.exp(-Math.pow((ax - 0.34) * 5.6, 2));
-      pz -= eyeSocket * 0.0118 + tearTrough * 0.0028;
-      pz += upperHood * 0.0024;
-
-      // 3. Prominent zygomatic cheekbone tapering into realistic sub-malar cheek hollow
-      const malarCheek =
-        Math.exp(-Math.pow((y + 0.105) * 4.6, 2)) *
-        Math.exp(-Math.pow((ax - 0.455) * 4.2, 2));
-      const cheekHollow =
-        Math.exp(-Math.pow((y + 0.36) * 5.2, 2)) *
-        Math.exp(-Math.pow((ax - 0.50) * 4.6, 2));
-      pz += malarCheek * 0.0095 - cheekHollow * 0.0042;
-      px += Math.sign(x) * (malarCheek * 0.0052 - cheekHollow * 0.0028);
-
-      // 4. Sculpted human nose: narrow bony bridge, rounded cartilaginous tip, flared alar wings & nostril hollows
-      const noseRoot =
-        Math.exp(-Math.pow((y - 0.065) * 10.5, 2)) * Math.exp(-Math.pow(x * 10.5, 2));
-      const noseBridge =
-        Math.exp(-Math.pow((y + 0.095) * 5.2, 2)) * Math.exp(-Math.pow(x * 10.2, 2));
-      const noseTip =
-        Math.exp(-Math.pow((y + 0.228) * 10.8, 2)) * Math.exp(-Math.pow(x * 10.4, 2));
-      const alarWing =
-        Math.exp(-Math.pow((y + 0.236) * 13.5, 2)) *
-        Math.exp(-Math.pow((ax - 0.132) * 13.5, 2));
-      const nostrilHollow =
-        Math.exp(-Math.pow((y + 0.272) * 20.0, 2)) *
-        Math.exp(-Math.pow((ax - 0.088) * 18.0, 2));
-      pz +=
-        noseBridge * 0.0148 +
-        noseTip * 0.0142 +
-        alarWing * 0.0056 -
-        noseRoot * 0.0022 -
-        nostrilHollow * 0.0046;
-      py -= noseTip * 0.0022;
-
-      // 5. Realistic nasolabial smile fold (soft diagonal crease + upper cheek roll beside mouth)
-      const foldLineX = 0.145 + THREE.MathUtils.clamp((-y - 0.21) * 0.42, 0, 0.22);
-      const nasolabialCrease =
-        Math.exp(-Math.pow((ax - foldLineX) * 19.0, 2)) *
-        Math.exp(-Math.pow((y + 0.355) * 6.5, 2));
-      const nasolabialRoll =
-        Math.exp(-Math.pow((ax - (foldLineX + 0.045)) * 14.0, 2)) *
-        Math.exp(-Math.pow((y + 0.335) * 6.2, 2));
-      pz += nasolabialRoll * 0.0026 - nasolabialCrease * 0.0022;
-
-      // 6. Sculpted philtrum groove, Cupid's bow, full vermilion lips, lip seam & oral commissure dimples
-      const philtrumGroove =
-        Math.exp(-Math.pow((y + 0.34) * 16.0, 2)) * Math.exp(-Math.pow(x * 19.0, 2));
-      const philtrumRidge =
-        Math.exp(-Math.pow((y + 0.34) * 15.0, 2)) *
-        Math.exp(-Math.pow((ax - 0.055) * 18.0, 2));
-
-      // Cupid's bow curves slightly upward on either side of center
-      const cupidOffset = 0.012 * Math.exp(-Math.pow((ax - 0.068) * 15.0, 2));
-      const upperLip =
-        Math.exp(-Math.pow((y + 0.415 - cupidOffset) * 15.5, 2)) *
-        Math.exp(-Math.pow(x * 5.3, 2));
-      const lipParting =
-        Math.exp(-Math.pow((y + 0.462) * 26.0, 2)) *
-        Math.exp(-Math.pow(x * 5.0, 2));
-      const lowerLip =
-        Math.exp(-Math.pow((y + 0.512) * 14.0, 2)) *
-        Math.exp(-Math.pow(x * 5.7, 2));
-      const mouthCorner =
-        Math.exp(-Math.pow((y + 0.468) * 16.5, 2)) *
-        Math.exp(-Math.pow((ax - 0.225) * 13.5, 2));
-
-      // 7. Labiomental chin crease + sculpted chin boss
-      const chinCrease =
-        Math.exp(-Math.pow((y + 0.615) * 13.5, 2)) * Math.exp(-Math.pow(x * 6.5, 2));
-      const chinBoss =
-        Math.exp(-Math.pow((y + 0.775) * 7.2, 2)) * Math.exp(-Math.pow(x * 4.8, 2));
-
-      pz +=
-        philtrumRidge * 0.0018 -
-        philtrumGroove * 0.0024 +
-        upperLip * 0.0094 +
-        lowerLip * 0.0088 -
-        lipParting * 0.0038 -
-        mouthCorner * 0.0034 -
-        chinCrease * 0.0036 +
-        chinBoss * 0.0115;
-    }
-
-    pos.setXYZ(i, px, py + 0.088, pz);
   }
 
+  const stride = radialSegs + 1;
+  for (let iy = 0; iy < heightSegs; iy++) {
+    for (let ix = 0; ix < radialSegs; ix++) {
+      const a = iy * stride + ix;
+      const b = a + 1;
+      const c = (iy + 1) * stride + ix;
+      const d = c + 1;
+      indices.push(a, c, b);
+      indices.push(b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
@@ -1352,7 +1523,7 @@ function getGlossyEyeMaterial(colorIdx: number): THREE.MeshPhysicalMaterial {
   return mat;
 }
 
-type HandGripMode = 'relaxed' | 'phone' | 'newspaper' | 'cigarette';
+type HandGripMode = 'relaxed' | 'phone' | 'newspaper' | 'cigarette' | 'strap';
 
 /**
  * Anatomically sculpted human hand geometry (true anatomical neutral orientation!):
@@ -1523,6 +1694,31 @@ function buildSculptedHandGeometries(
       0.34,
       -0.44,
       sideSign * 0.25
+    );
+  } else if (gripMode === 'strap') {
+    // Firm closed cylindrical grip wrapping cleanly around overhead train strap handle!
+    const strapFingers: [number, number, number, number, number, number, number][] = [
+      [0.026, -0.082, 0.0078, 0.036, 0.035, 0.96, 1.38], // Index tightly wrapped around strap ring
+      [0.008, -0.086, 0.0081, 0.039, 0.038, 1.00, 1.42], // Middle
+      [-0.01, -0.084, 0.0076, 0.036, 0.035, 1.02, 1.44], // Ring
+      [-0.026, -0.078, 0.0066, 0.029, 0.028, 1.04, 1.42], // Pinky
+    ];
+    for (let f = 0; f < strapFingers.length; f++) {
+      const [bz, by, r, l1, l2, c1, c2] = strapFingers[f];
+      addCurvedFinger(-sideSign * 0.003, by, bz, r, l1, l2, c1, c2, (1.4 - f) * 0.02, 0);
+    }
+    // Opposed thumb locked firmly over the front of the curled fingers closing the grip loop!
+    addCurvedFinger(
+      -sideSign * 0.016,
+      -0.046,
+      0.032,
+      0.009,
+      0.029,
+      0.025,
+      0.92,
+      0.62,
+      -0.58,
+      sideSign * 0.34
     );
   } else {
     // Natural relaxed resting hand (palm facing inward, progressive gentle finger curl)
@@ -1739,6 +1935,48 @@ function createHairOrHeadwear(
     ridge.rotation.x = Math.PI * 0.5;
     ridge.position.set(0, 0.222, -0.004);
     grp.add(ridge);
+    return { group: grp, hairTailBone: null };
+  }
+
+  if (outfit === 'soviet_soldier') {
+    // Classic Soviet Garrison Ushanka / Field Officer Cap with crimson star badge
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.114, 0.104, 0.088, 24), hatMat);
+    crown.scale.set(0.98, 1, 1.08);
+    crown.position.set(0, 0.174, -0.004);
+    grp.add(crown);
+
+    const earFlapMat = new THREE.MeshStandardMaterial({ color: '#333730', roughness: 0.94 });
+    for (const sx of [-1, 1]) {
+      const flap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.095, 0.092), earFlapMat);
+      flap.position.set(sx * 0.106, 0.145, -0.01);
+      grp.add(flap);
+    }
+    const frontCuff = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.078, 0.042), earFlapMat);
+    frontCuff.position.set(0, 0.172, 0.098);
+    grp.add(frontCuff);
+
+    const starMat = new THREE.MeshStandardMaterial({
+      color: '#c92a2a',
+      emissive: new THREE.Color('#6b1010'),
+      emissiveIntensity: 0.4,
+      roughness: 0.35,
+      metalness: 0.5,
+    });
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.016, 0), starMat);
+    star.scale.set(1.0, 1.0, 0.38);
+    star.position.set(0, 0.176, 0.122);
+    grp.add(star);
+    return { group: grp, hairTailBone: null };
+  }
+
+  if (outfit === 'pow_prisoner') {
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.105, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      hatMat
+    );
+    cap.scale.set(0.97, 0.96, 1.08);
+    cap.position.set(0, 0.132, -0.002);
+    grp.add(cap);
     return { group: grp, hairTailBone: null };
   }
 
@@ -2098,6 +2336,10 @@ export interface SharedHumanGeometries {
   handPaperNailsRight: THREE.BufferGeometry;
   handCigSkinRight: THREE.BufferGeometry;
   handCigNailsRight: THREE.BufferGeometry;
+  handStrapSkinLeft: THREE.BufferGeometry;
+  handStrapNailsLeft: THREE.BufferGeometry;
+  handStrapSkinRight: THREE.BufferGeometry;
+  handStrapNailsRight: THREE.BufferGeometry;
   shoe: THREE.BufferGeometry;
   scarfWrap: THREE.BufferGeometry;
   scarfTail: THREE.BufferGeometry;
@@ -2139,7 +2381,8 @@ function createCurvedNewspaperGeometry(): THREE.BufferGeometry {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const foldZ = Math.abs(x) * 0.24 - Math.pow(Math.abs(x), 2) * 0.35;
-    const droopZ = -Math.max(0, y) * 0.08 * (0.4 + Math.abs(x) * 2.2);
+    // Gentle outward upper-page broadsheet curl away from reader's face (+Z)
+    const droopZ = Math.max(0, y) * 0.088 * (0.42 + Math.abs(x) * 2.1);
     pos.setZ(i, foldZ + droopZ);
   }
   geo.computeVertexNormals();
@@ -2156,6 +2399,8 @@ export function getSharedHumanGeometries(): SharedHumanGeometries {
   const handPaperLeft = buildSculptedHandGeometries(-1, 'newspaper');
   const handPaperRight = buildSculptedHandGeometries(1, 'newspaper');
   const handCigRight = buildSculptedHandGeometries(1, 'cigarette');
+  const handStrapLeft = buildSculptedHandGeometries(-1, 'strap');
+  const handStrapRight = buildSculptedHandGeometries(1, 'strap');
 
   // Sculpted commuter briefcase/tote with top handle anchored at origin (0,0,0) = exact hand grip point!
   const briefBody = new THREE.BoxGeometry(0.088, 0.28, 0.36);
@@ -2169,22 +2414,22 @@ export function getSharedHumanGeometries(): SharedHumanGeometries {
   briefPostB.translate(0, -0.044, -0.06);
   const instBriefcase = mergeStaticGeometries([briefBody, briefHandleTop, briefPostF, briefPostB], false);
 
-  // 3D glossy eyeball rotated so canvas center (u=0.5, v=0.5) faces straight forward (+Z)!
-  const eyeball = new THREE.SphereGeometry(0.0124, 18, 14);
+  // 3D glossy clearcoat eyeball rotated so canvas center (u=0.5, v=0.5) faces straight forward (+Z)!
+  const eyeball = new THREE.SphereGeometry(0.0132, 24, 18);
   eyeball.rotateY(-Math.PI * 0.5);
 
-  const upperEyelid = new THREE.SphereGeometry(0.0134, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.44);
-  const lowerEyelid = new THREE.SphereGeometry(0.0132, 14, 6, 0, Math.PI * 2, Math.PI * 0.68, Math.PI * 0.32);
-  const eyelashRim = new THREE.TorusGeometry(0.0133, 0.0011, 5, 14, Math.PI * 0.85);
+  const upperEyelid = new THREE.SphereGeometry(0.0143, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.45);
+  const lowerEyelid = new THREE.SphereGeometry(0.0140, 18, 8, 0, Math.PI * 2, Math.PI * 0.67, Math.PI * 0.33);
+  const eyelashRim = new THREE.TorusGeometry(0.0142, 0.0012, 6, 18, Math.PI * 0.86);
   eyelashRim.rotateX(Math.PI * 0.5);
-  eyelashRim.rotateY(Math.PI * 0.075);
+  eyelashRim.rotateY(Math.PI * 0.07);
 
-  const eyebrowArch = new THREE.CapsuleGeometry(0.0024, 0.022, 4, 8);
+  const eyebrowArch = new THREE.CapsuleGeometry(0.0025, 0.024, 5, 10);
   eyebrowArch.rotateZ(Math.PI * 0.5);
   eyebrowArch.scale(1.0, 0.72, 0.65);
 
   // Seamless overlapping draped geometries for 314 street pedestrians (zero exposed joints!)
-  const instHead = createSculptedHeadGeometry(0.35, 24, 18);
+  const instHead = createSculptedHeadGeometry(0.35, 28, 22);
   const instTorso = createTorsoGeometry('athletic_male', true);
   const instPelvis = createPelvisGeometry('athletic_male');
   const instCoatSkirt = createCoatSkirtGeometry(0.46, 1.05);
@@ -2245,8 +2490,8 @@ export function getSharedHumanGeometries(): SharedHumanGeometries {
   const backpack = createSculptedBackpackGeometry();
 
   cachedGeos = {
-    headMale: createSculptedHeadGeometry(0.12, 64, 48),
-    headFemale: createSculptedHeadGeometry(0.85, 64, 48),
+    headMale: createSculptedHeadGeometry(0.12, 96, 72),
+    headFemale: createSculptedHeadGeometry(0.85, 96, 72),
     neck: createNeckGeometry(),
     ear: createSculptedEarGeometry(),
     eyeball,
@@ -2287,6 +2532,10 @@ export function getSharedHumanGeometries(): SharedHumanGeometries {
     handPaperNailsRight: handPaperRight.nails,
     handCigSkinRight: handCigRight.skin,
     handCigNailsRight: handCigRight.nails,
+    handStrapSkinLeft: handStrapLeft.skin,
+    handStrapNailsLeft: handStrapLeft.nails,
+    handStrapSkinRight: handStrapRight.skin,
+    handStrapNailsRight: handStrapRight.nails,
     shoe,
     scarfWrap,
     scarfTail: scarfTailGeo,
@@ -2392,25 +2641,36 @@ export function createRiggedHuman(
       : CIVILIAN_OUTFITS[(variantIdx * 5 + Math.floor(variantIdx / 3)) % CIVILIAN_OUTFITS.length]);
 
   const isUniform =
-    outfit === 'metro_worker' || outfit === 'transit_security' || outfit === 'rail_engineer';
+    outfit === 'metro_worker' ||
+    outfit === 'transit_security' ||
+    outfit === 'rail_engineer' ||
+    outfit === 'soviet_soldier' ||
+    outfit === 'pow_prisoner' ||
+    outfit === 'station_barista';
 
+  const rAct = variantIdx % 10;
   const activity: CommuterActivityType =
     forcedActivity ??
     (isUniform
       ? 'none'
-      : variantIdx % 10 === 1 || variantIdx % 10 === 6
+      : rAct === 0 || rAct === 1 || rAct === 3 || rAct === 6 || rAct === 9
       ? 'phone'
-      : variantIdx % 10 === 2 || variantIdx % 10 === 8
+      : rAct === 2 || rAct === 8
       ? 'newspaper'
-      : variantIdx % 10 === 4
+      : rAct === 4
       ? 'cigarette'
       : 'none');
 
-  const build: HumanBuildType = isUniform
-    ? variantIdx % 3 === 0
-      ? 'stocky_heavy'
-      : 'athletic_male'
-    : BUILDS[variantIdx % BUILDS.length];
+  const build: HumanBuildType =
+    outfit === 'station_barista'
+      ? variantIdx % 2 === 0
+        ? 'slender_female'
+        : 'athletic_male'
+      : isUniform
+      ? variantIdx % 3 === 0
+        ? 'stocky_heavy'
+        : 'athletic_male'
+      : BUILDS[variantIdx % BUILDS.length];
   const isFemale = build === 'slender_female';
   const hairList = isFemale ? FEMALE_HAIRS : MALE_HAIRS;
   const hairStyle = hairList[(variantIdx * 5 + 1) % hairList.length];
@@ -2444,6 +2704,18 @@ export function createRiggedHuman(
     jacketColor = '#343c44';
     pantsColor = '#283038';
     hatColor = '#e2a820';
+  } else if (outfit === 'soviet_soldier') {
+    jacketColor = '#3d4a35';
+    pantsColor = '#2e3828';
+    hatColor = '#3a4632';
+  } else if (outfit === 'pow_prisoner') {
+    jacketColor = '#4c525c';
+    pantsColor = '#383e47';
+    hatColor = '#363b42';
+  } else if (outfit === 'station_barista') {
+    jacketColor = '#30241e';
+    pantsColor = '#1c1b20';
+    hatColor = '#5e3c28';
   } else if (outfit === 'leather_biker') {
     jacketColor = variantIdx % 2 === 0 ? '#24252a' : '#4a2b20';
   }
@@ -2452,55 +2724,63 @@ export function createRiggedHuman(
 
   const skinMat = new THREE.MeshPhysicalMaterial({
     color: skinColor,
-    roughness: 0.56,
+    roughness: 0.52,
     metalness: 0.0,
-    sheen: 0.25,
-    sheenColor: new THREE.Color('#ffd6c2'),
-    sheenRoughness: 0.75,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.62,
+    sheen: 0.34,
+    sheenColor: new THREE.Color('#ffd8c4'),
+    sheenRoughness: 0.72,
   });
+  applyHumanSkinShader(skinMat, 'human-skin-sss-v1');
+
+  // Close-up rigged faces use pure pore/crease/lip pedFaceSkinMap (NO double painted 2D eyes!) + SSS!
   const faceMat = new THREE.MeshPhysicalMaterial({
     color: skinColor,
-    map: textures.pedFaceMap,
+    map: textures.pedFaceSkinMap,
     bumpMap: textures.pedFaceBump,
-    bumpScale: 0.0068,
-    roughness: 0.45,
+    bumpScale: 0.0085,
+    roughness: 0.44,
     metalness: 0.0,
-    clearcoat: 0.14,
-    clearcoatRoughness: 0.56,
-    sheen: 0.34,
-    sheenColor: new THREE.Color('#ffd4be'),
-    sheenRoughness: 0.68,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.54,
+    sheen: 0.42,
+    sheenColor: new THREE.Color('#ffd6be'),
+    sheenRoughness: 0.64,
   });
+  applyHumanSkinShader(faceMat, 'human-face-sss-v1');
 
   const isLeather = outfit === 'leather_biker';
   const isPuffer = outfit === 'puffer_jacket';
   const coatMat = new THREE.MeshPhysicalMaterial({
     color: jacketColor,
     map: textures.pedClothingMap,
+    roughnessMap: isLeather ? undefined : textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: isLeather ? 0.012 : 0.028,
-    roughness: isLeather ? 0.36 : isPuffer ? 0.48 : 0.84,
-    metalness: isLeather ? 0.14 : 0.02,
-    sheen: isLeather ? 0.15 : 0.7,
-    sheenColor: new THREE.Color(jacketColor).lerp(new THREE.Color('#ffffff'), 0.38),
-    sheenRoughness: 0.78,
+    bumpScale: isLeather ? 0.014 : 0.036,
+    roughness: isLeather ? 0.35 : isPuffer ? 0.46 : 0.94,
+    metalness: isLeather ? 0.14 : 0.01,
+    sheen: isLeather ? 0.16 : 0.92,
+    sheenColor: new THREE.Color(jacketColor).lerp(new THREE.Color('#f4f8ff'), 0.46),
+    sheenRoughness: 0.56,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(coatMat, windUniform, 'cloth-wind-pbr-v2');
+  applyClothWindShader(coatMat, windUniform, 'cloth-wind-pbr-v3');
 
   const pantsMat = new THREE.MeshPhysicalMaterial({
     color: pantsColor,
     map: textures.pedClothingMap,
+    roughnessMap: textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: 0.024,
-    roughness: 0.88,
-    metalness: 0.02,
-    sheen: 0.54,
-    sheenColor: new THREE.Color(pantsColor).lerp(new THREE.Color('#d8e2ee'), 0.28),
-    sheenRoughness: 0.82,
+    bumpScale: 0.030,
+    roughness: 0.96,
+    metalness: 0.01,
+    sheen: 0.78,
+    sheenColor: new THREE.Color(pantsColor).lerp(new THREE.Color('#dde6f2'), 0.34),
+    sheenRoughness: 0.64,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(pantsMat, windUniform, 'cloth-wind-pbr-v2');
+  applyClothWindShader(pantsMat, windUniform, 'cloth-wind-pbr-v3');
 
   const shoeMat = new THREE.MeshStandardMaterial({
     color: shoeColor,
@@ -2511,40 +2791,42 @@ export function createRiggedHuman(
     color: hairColor,
     map: textures.pedHairMap,
     bumpMap: textures.pedHairBump,
-    bumpScale: 0.016,
-    roughness: 0.42,
+    bumpScale: 0.018,
+    roughness: 0.40,
     metalness: 0.05,
-    clearcoat: 0.24,
-    clearcoatRoughness: 0.38,
-    sheen: 0.72,
-    sheenColor: new THREE.Color(hairColor).lerp(new THREE.Color('#f4e8dc'), 0.36),
-    sheenRoughness: 0.42,
+    clearcoat: 0.26,
+    clearcoatRoughness: 0.36,
+    sheen: 0.78,
+    sheenColor: new THREE.Color(hairColor).lerp(new THREE.Color('#f4e8dc'), 0.38),
+    sheenRoughness: 0.40,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(hairMat, windUniform, 'cloth-wind-pbr-v2');
+  applyClothWindShader(hairMat, windUniform, 'cloth-wind-pbr-v3');
 
   const hatMat = new THREE.MeshPhysicalMaterial({
     color: hatColor,
+    roughnessMap: outfit === 'rail_engineer' ? undefined : textures.pedClothingRoughness,
     bumpMap: outfit === 'rail_engineer' ? undefined : textures.pedClothingBump,
-    bumpScale: 0.018,
-    roughness: outfit === 'rail_engineer' ? 0.28 : 0.86,
-    metalness: outfit === 'rail_engineer' ? 0.16 : 0.02,
-    sheen: outfit === 'rail_engineer' ? 0.0 : 0.58,
-    sheenRoughness: 0.82,
+    bumpScale: 0.022,
+    roughness: outfit === 'rail_engineer' ? 0.28 : 0.92,
+    metalness: outfit === 'rail_engineer' ? 0.16 : 0.01,
+    sheen: outfit === 'rail_engineer' ? 0.0 : 0.72,
+    sheenRoughness: 0.68,
   });
   const scarfMat = new THREE.MeshPhysicalMaterial({
     color: scarfColor,
     map: textures.pedClothingMap,
+    roughnessMap: textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: 0.03,
-    roughness: 0.92,
+    bumpScale: 0.038,
+    roughness: 0.98,
     metalness: 0.0,
-    sheen: 0.74,
-    sheenColor: new THREE.Color(scarfColor).lerp(new THREE.Color('#ffffff'), 0.35),
-    sheenRoughness: 0.85,
+    sheen: 0.95,
+    sheenColor: new THREE.Color(scarfColor).lerp(new THREE.Color('#ffffff'), 0.44),
+    sheenRoughness: 0.58,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(scarfMat, windUniform, 'cloth-wind-pbr-v2');
+  applyClothWindShader(scarfMat, windUniform, 'cloth-wind-pbr-v3');
 
   // =========================================================================
   // BUILD SKELETON HIERARCHY AT UNSCALED BIND POSE (root at identity!)
@@ -2690,6 +2972,41 @@ export function createRiggedHuman(
     belt.scale.set(build === 'stocky_heavy' ? 1.2 : 1.02, 0.8, 1);
     belt.position.set(0, 0.02, 0);
     chest.add(belt);
+  } else if (outfit === 'soviet_soldier') {
+    const beltMat = new THREE.MeshStandardMaterial({ color: '#2c1d12', roughness: 0.36, metalness: 0.22 });
+    const buckleMat = new THREE.MeshStandardMaterial({ color: '#cfa948', roughness: 0.26, metalness: 0.86 });
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.019, 10, 24), beltMat);
+    belt.rotation.x = Math.PI * 0.5;
+    belt.scale.set(build === 'stocky_heavy' ? 1.2 : 1.04, 0.82, 1);
+    belt.position.set(0, 0.02, 0);
+    chest.add(belt);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.052, 0.024), buckleMat);
+    buckle.position.set(0, 0.02, 0.145);
+    chest.add(buckle);
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.44, 0.018), beltMat);
+    strap.rotation.z = -0.56;
+    strap.position.set(0, torsoTopY - 0.22, 0.142);
+    chest.add(strap);
+    const tabMat = new THREE.MeshStandardMaterial({ color: '#b42323', roughness: 0.72 });
+    for (const sx of [-1, 1]) {
+      const ep = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.018, 0.044), tabMat);
+      ep.position.set(sx * (m.shoulderHalfW - 0.035), torsoTopY + 0.008, 0);
+      chest.add(ep);
+    }
+  } else if (outfit === 'station_barista') {
+    const apronMat = new THREE.MeshStandardMaterial({
+      color: '#6e452a',
+      map: textures.pedClothingMap,
+      roughness: 0.88,
+    });
+    const apron = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.52, 0.024), apronMat);
+    apron.position.set(0, torsoTopY - 0.26, 0.142);
+    chest.add(apron);
+  } else if (outfit === 'pow_prisoner') {
+    const patchMat = new THREE.MeshStandardMaterial({ color: '#d4d8dc', roughness: 0.9 });
+    const patch = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.048, 0.014), patchMat);
+    patch.position.set(0.068, torsoTopY - 0.14, 0.142);
+    chest.add(patch);
   } else if (outfit === 'hoodie_parka') {
     const hood = new THREE.Mesh(geos.hoodDrape, coatMat);
     hood.position.set(0, torsoTopY - 0.035, -0.078);
@@ -2780,8 +3097,9 @@ export function createRiggedHuman(
   const buildEyeAssembly = (
     sx: -1 | 1
   ): { upperLidPivot: THREE.Object3D; eyeballMesh: THREE.Object3D; browMesh: THREE.Object3D } => {
+    // Locked to exact orbital cavity spherical landmark (lon = ±0.365, lat = +0.032)
     const socket = new THREE.Group();
-    socket.position.set(sx * 0.0288, 0.0915, 0.0802);
+    socket.position.set(sx * 0.0302, 0.0916, 0.0815);
     head.add(socket);
 
     // Glossy clearcoat eyeball (articulated for natural living saccades!)
@@ -2800,14 +3118,14 @@ export function createRiggedHuman(
     upperLidPivot.add(new THREE.Mesh(geos.upperEyelid, skinMat));
 
     const lash = new THREE.Mesh(geos.eyelashRim, lashMat);
-    lash.position.set(0, 0.0024, 0.0012);
+    lash.position.set(0, 0.0025, 0.0012);
     lash.rotation.x = 0.22;
     upperLidPivot.add(lash);
 
     // 3D sculpted brow arch sitting along the brow ridge (articulated for subtle micro-expressions!)
     const browMesh = new THREE.Mesh(geos.eyebrowArch, browMat);
-    browMesh.position.set(sx * 0.0295, 0.1118, 0.0908);
-    browMesh.rotation.set(0, sx * -0.22, sx * -0.085);
+    browMesh.position.set(sx * 0.0308, 0.1112, 0.0902);
+    browMesh.rotation.set(0, sx * -0.24, sx * -0.085);
     head.add(browMesh);
 
     return { upperLidPivot, eyeballMesh, browMesh };
@@ -2826,7 +3144,8 @@ export function createRiggedHuman(
   const hairBuilt = createHairOrHeadwear(hairStyle, outfit, hairMat, hatMat);
   head.add(hairBuilt.group);
 
-  // Anatomically sculpted 5-finger hands + glossy fingernails matched to their activity grip!
+  // Anatomically sculpted 5-finger hands + glossy fingernails matched to their activity grip,
+  // PLUS toggleable closed strap-grip hands so standing train passengers actually grip the overhead loop!
   const nailMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(skinColor).lerp(new THREE.Color('#f4dcd6'), 0.55),
     roughness: 0.22,
@@ -2860,15 +3179,29 @@ export function createRiggedHuman(
   const leftHandGrp = new THREE.Group();
   leftHandGrp.scale.setScalar(handScale);
   leftHandGrp.position.set(0, -0.252, 0);
-  leftHandGrp.add(new THREE.Mesh(leftHandSkinGeo, skinMat));
-  leftHandGrp.add(new THREE.Mesh(leftHandNailsGeo, nailMat));
+  const leftHandNormalMesh = new THREE.Group();
+  leftHandNormalMesh.add(new THREE.Mesh(leftHandSkinGeo, skinMat));
+  leftHandNormalMesh.add(new THREE.Mesh(leftHandNailsGeo, nailMat));
+  leftHandGrp.add(leftHandNormalMesh);
+  const leftHandStrapMesh = new THREE.Group();
+  leftHandStrapMesh.add(new THREE.Mesh(geos.handStrapSkinLeft, skinMat));
+  leftHandStrapMesh.add(new THREE.Mesh(geos.handStrapNailsLeft, nailMat));
+  leftHandStrapMesh.visible = false;
+  leftHandGrp.add(leftHandStrapMesh);
   leftElbow.add(leftHandGrp);
 
   const rightHandGrp = new THREE.Group();
   rightHandGrp.scale.setScalar(handScale);
   rightHandGrp.position.set(0, -0.252, 0);
-  rightHandGrp.add(new THREE.Mesh(rightHandSkinGeo, skinMat));
-  rightHandGrp.add(new THREE.Mesh(rightHandNailsGeo, nailMat));
+  const rightHandNormalMesh = new THREE.Group();
+  rightHandNormalMesh.add(new THREE.Mesh(rightHandSkinGeo, skinMat));
+  rightHandNormalMesh.add(new THREE.Mesh(rightHandNailsGeo, nailMat));
+  rightHandGrp.add(rightHandNormalMesh);
+  const rightHandStrapMesh = new THREE.Group();
+  rightHandStrapMesh.add(new THREE.Mesh(geos.handStrapSkinRight, skinMat));
+  rightHandStrapMesh.add(new THREE.Mesh(geos.handStrapNailsRight, nailMat));
+  rightHandStrapMesh.visible = false;
+  rightHandGrp.add(rightHandStrapMesh);
   rightElbow.add(rightHandGrp);
 
   // Sculpted shoes tucked neatly under the continuous skinned trouser cuffs!
@@ -2894,6 +3227,7 @@ export function createRiggedHuman(
   let cigaretteProp: THREE.Group | null = null;
   let cigEmberMat: THREE.MeshStandardMaterial | null = null;
   const smokePuffs: THREE.Sprite[] = [];
+  const ambientSmokeClouds: THREE.Sprite[] = [];
 
   if (activity === 'newspaper') {
     newspaperProp = new THREE.Group();
@@ -2906,7 +3240,7 @@ export function createRiggedHuman(
     const sheet = new THREE.Mesh(geos.newspaperSheet, newsMat);
     newspaperProp.add(sheet);
     newspaperProp.position.set(0, torsoTopY - 0.14, 0.36);
-    newspaperProp.rotation.set(-0.34, 0, 0);
+    newspaperProp.rotation.set(0.26, 0, 0); // tilted naturally outward away from reader's face!
     chest.add(newspaperProp);
   } else if (activity === 'phone') {
     // Portrait phone seated flat against right palm cradle (x=-0.0205), fingers wrapped behind & around y=-0.110 bezel!
@@ -2928,47 +3262,75 @@ export function createRiggedHuman(
     phoneProp.position.set(-0.0205, -0.076, 0.016);
     rightHandGrp.add(phoneProp);
   } else if (activity === 'cigarette') {
-    // Filter pinched neatly between extended index & middle fingers; glowing ember pointing away!
+    // STRICTLY ONE CIGARETTE in right hand V-grip (between index & middle fingers):
+    // Orange filter points INWARD (-X, palm side toward lips); white paper + ash + lit ember point OUTWARD (+X, back-of-hand side)!
     cigaretteProp = new THREE.Group();
-    const paperMat = new THREE.MeshStandardMaterial({ color: '#e6e4de', roughness: 0.88 });
-    const filterMat = new THREE.MeshStandardMaterial({ color: '#c88848', roughness: 0.82 });
+    const paperMat = new THREE.MeshStandardMaterial({ color: '#ece9e1', roughness: 0.88 });
+    const filterMat = new THREE.MeshStandardMaterial({ color: '#cf8942', roughness: 0.82 });
+    const ashMat = new THREE.MeshStandardMaterial({ color: '#6b6e74', roughness: 0.96 });
     cigEmberMat = new THREE.MeshStandardMaterial({
-      color: '#ff4800',
-      emissive: new THREE.Color('#ff3c00'),
-      emissiveIntensity: 2.2,
-      roughness: 0.4,
+      color: '#ff520a',
+      emissive: new THREE.Color('#ff3e00'),
+      emissiveIntensity: 2.4,
+      roughness: 0.35,
     });
-
-    const body = new THREE.Mesh(geos.cigBody, paperMat);
-    body.rotation.z = Math.PI * 0.5;
-    body.position.set(-0.037, 0, 0);
-    cigaretteProp.add(body);
 
     const filter = new THREE.Mesh(geos.cigFilter, filterMat);
     filter.rotation.z = Math.PI * 0.5;
-    filter.position.set(0.0, 0, 0);
+    filter.position.set(-0.010, 0, 0); // spans [-0.021 .. +0.001], pinched neatly between index & middle fingers!
     cigaretteProp.add(filter);
 
+    const body = new THREE.Mesh(geos.cigBody, paperMat);
+    body.rotation.z = Math.PI * 0.5;
+    body.position.set(0.028, 0, 0); // spans [+0.001 .. +0.055] cleanly outward away from palm/face!
+    cigaretteProp.add(body);
+
+    const ash = new THREE.Mesh(geos.cigEmber, ashMat);
+    ash.scale.set(1.1, 0.92, 0.92);
+    ash.position.set(0.0545, 0, 0);
+    cigaretteProp.add(ash);
+
     const ember = new THREE.Mesh(geos.cigEmber, cigEmberMat);
-    ember.position.set(-0.066, 0, 0);
+    ember.position.set(0.058, 0, 0);
     cigaretteProp.add(ember);
 
-    cigaretteProp.position.set(-0.014, -0.118, 0.018);
-    cigaretteProp.rotation.set(0.08, -0.25, -0.18);
+    // Pinched precisely in the V-slot between index (z=+0.027) and middle (z=+0.007) fingers!
+    cigaretteProp.position.set(-0.002, -0.118, 0.017);
+    cigaretteProp.rotation.set(0.0, 0.0, 0.04);
     rightHandGrp.add(cigaretteProp);
 
-    for (let s = 0; s < 3; s++) {
+    // Soft billowing smoke cloud texture (NEVER raindrop streaks!)
+    const smokeTex = getSmokeCloudTexture();
+
+    // 1. Direct curling smoke plume rising from the lit cigarette tip & exhale (5 soft wisps)
+    for (let s = 0; s < 5; s++) {
       const spMat = new THREE.SpriteMaterial({
-        map: textures.raindropMap,
-        color: '#c8d4e0',
+        map: smokeTex,
+        color: '#d4dde8',
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.0,
         depthWrite: false,
       });
       const sp = new THREE.Sprite(spMat);
-      sp.scale.set(0.14, 0.14, 1);
+      sp.scale.set(0.08, 0.08, 1);
       chest.add(sp);
       smokePuffs.push(sp);
+    }
+
+    // 2. General atmospheric air smoke haze around the smoker:
+    //    thicker close to the smoker (yet transparent enough to clearly see faces!) and thinner farther away!
+    for (let a = 0; a < 4; a++) {
+      const ambMat = new THREE.SpriteMaterial({
+        map: smokeTex,
+        color: a < 2 ? '#ccd6e2' : '#bcc8d8',
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      });
+      const amb = new THREE.Sprite(ambMat);
+      amb.scale.set(1.2, 1.2, 1);
+      root.add(amb);
+      ambientSmokeClouds.push(amb);
     }
   }
 
@@ -2982,9 +3344,13 @@ export function createRiggedHuman(
     leftShoulder,
     leftElbow,
     leftHandGrp,
+    leftHandNormalMesh,
+    leftHandStrapMesh,
     rightShoulder,
     rightElbow,
     rightHandGrp,
+    rightHandNormalMesh,
+    rightHandStrapMesh,
     leftHip,
     leftKnee,
     leftAnkle,
@@ -3010,6 +3376,7 @@ export function createRiggedHuman(
     cigaretteProp,
     cigEmberMat,
     smokePuffs,
+    ambientSmokeClouds,
     build,
     outfit,
     heightScale,
@@ -3018,11 +3385,27 @@ export function createRiggedHuman(
   };
 }
 
-// Zero-GC scratch vectors/quaternions for exact FK alignment of held props (newspaper & smoke!)
+// Zero-GC scratch vectors/quaternions for exact FK & 2-bone analytical strap IK!
 const _fkQ1 = new THREE.Quaternion();
 const _fkQ2 = new THREE.Quaternion();
 const _fkV1 = new THREE.Vector3();
 const _fkV2 = new THREE.Vector3();
+const _ikChestPos = new THREE.Vector3();
+const _ikChestQ = new THREE.Quaternion();
+const _ikChestInvQ = new THREE.Quaternion();
+const _ikTargetChest = new THREE.Vector3();
+const _ikRel = new THREE.Vector3();
+const _ikDir = new THREE.Vector3();
+const _ikPole = new THREE.Vector3();
+const _ikBendN = new THREE.Vector3();
+const _ikElbowPos = new THREE.Vector3();
+const _ikUpperDir = new THREE.Vector3();
+const _ikUpperAxisX = new THREE.Vector3();
+const _ikUpperAxisY = new THREE.Vector3();
+const _ikUpperAxisZ = new THREE.Vector3();
+const _ikUpperMat = new THREE.Matrix4();
+const _ikUpperQ = new THREE.Quaternion();
+const _ikNegY = new THREE.Vector3(0, -1, 0);
 
 function computeHandPalmInChest(
   shoulder: THREE.Bone,
@@ -3036,6 +3419,97 @@ function computeHandPalmInChest(
   // Hand palm center (0, -0.305, 0) in elbow space -> chest space
   _fkV2.set(0, -0.305, 0).applyQuaternion(_fkQ2).applyQuaternion(_fkQ1);
   return out.copy(_fkV1).add(_fkV2);
+}
+
+/**
+ * Exact zero-GC 2-bone analytical arm IK locking a passenger's curled strap-grip fist
+ * directly around the actual hanging metro strap handle in rig.root local space!
+ */
+function solveStrapArmIK(
+  rig: HumanRig,
+  sideSign: -1 | 1,
+  targetRootLocal: { x: number; y: number; z: number }
+): void {
+  const shoulder = sideSign < 0 ? rig.leftShoulder : rig.rightShoulder;
+  const elbow = sideSign < 0 ? rig.leftElbow : rig.rightElbow;
+  const handGrp = sideSign < 0 ? rig.leftHandGrp : rig.rightHandGrp;
+
+  // Convert target from rig.root local space -> chest local space (compensating for pelvis/spine/chest tilt!)
+  _fkQ1.setFromEuler(rig.pelvis.rotation);
+  _fkQ2.setFromEuler(rig.spine.rotation);
+  _ikChestQ.copy(_fkQ1).multiply(_fkQ2);
+  _fkQ2.setFromEuler(rig.chest.rotation);
+  _ikChestQ.multiply(_fkQ2);
+
+  _ikChestPos.copy(rig.spine.position).applyQuaternion(_fkQ1).add(rig.pelvis.position);
+  _ikChestInvQ.copy(_ikChestQ).invert();
+  _ikTargetChest
+    .set(targetRootLocal.x, targetRootLocal.y, targetRootLocal.z)
+    .sub(_ikChestPos)
+    .applyQuaternion(_ikChestInvQ);
+
+  // Vector from shoulder pivot to target grip center (palm center sits at -0.328m down the forearm!)
+  _ikRel.copy(_ikTargetChest).sub(shoulder.position);
+  const L1 = 0.275; // shoulder -> elbow
+  const L2 = 0.328; // elbow -> closed strap-fist palm center
+  const rawDist = _ikRel.length();
+  const minDist = Math.abs(L1 - L2) + 0.04;
+  const maxDist = L1 + L2 - 0.008;
+  const dist = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+
+  if (rawDist < 1e-4) {
+    _ikDir.set(0, 1, 0);
+  } else {
+    _ikDir.copy(_ikRel).multiplyScalar(1 / rawDist);
+  }
+
+  // Law of cosines for exact elbow bend angle
+  const cosA = THREE.MathUtils.clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  const cosC = THREE.MathUtils.clamp((L1 * L1 + L2 * L2 - dist * dist) / (2 * L1 * L2), -1, 1);
+  const elbowBend = Math.PI - Math.acos(cosC); // 0 = straight, +PI = bent forward
+
+  // Natural anatomical elbow pole: points slightly outward & forward-down
+  _ikPole.set(sideSign * 0.42, -0.38, 0.82).normalize();
+  _ikBendN.copy(_ikPole).addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
+  if (_ikBendN.lengthSq() < 1e-5) {
+    _ikBendN.set(sideSign, 0, 1).normalize();
+  } else {
+    _ikBendN.normalize();
+  }
+
+  // Compute exact upper-arm bone direction (-Y axis of shoulder points from shoulder -> elbow!)
+  _ikElbowPos
+    .copy(_ikDir)
+    .multiplyScalar(L1 * cosA)
+    .addScaledVector(_ikBendN, L1 * sinA);
+  _ikUpperDir.copy(_ikElbowPos).normalize(); // shoulder -> elbow
+
+  // Local bone basis for shoulder:
+  //   -Y = _ikUpperDir (bone down axis)
+  //   +Z = forearm bend direction (so elbow.rotation.x = -elbowBend bends forearm cleanly along +Z toward target!)
+  _ikUpperAxisY.copy(_ikUpperDir).negate();
+  // Direction from elbow toward target lies in the plane spanned by _ikDir and _ikBendN, opposite _ikBendN!
+  _ikUpperAxisZ.copy(_ikDir).multiplyScalar(dist).sub(_ikElbowPos);
+  _ikUpperAxisZ.addScaledVector(_ikUpperAxisY, -_ikUpperAxisZ.dot(_ikUpperAxisY));
+  if (_ikUpperAxisZ.lengthSq() < 1e-6) {
+    _ikUpperAxisZ.set(0, 0, 1);
+  } else {
+    _ikUpperAxisZ.normalize();
+  }
+  _ikUpperAxisX.crossVectors(_ikUpperAxisY, _ikUpperAxisZ).normalize();
+  _ikUpperAxisZ.crossVectors(_ikUpperAxisX, _ikUpperAxisY).normalize();
+
+  _ikUpperMat.makeBasis(_ikUpperAxisX, _ikUpperAxisY, _ikUpperAxisZ);
+  _ikUpperQ.setFromRotationMatrix(_ikUpperMat);
+  shoulder.rotation.setFromQuaternion(_ikUpperQ, 'XYZ');
+
+  // Forearm bends strictly around local X by -elbowBend so palm center hits targetRootLocal to <1mm!
+  elbow.rotation.set(-elbowBend, 0, 0);
+  // Orient closed cylindrical fist around horizontal bar/loop nicely
+  handGrp.rotation.set(0.08, sideSign * -0.18, 0);
+  // Silence unused constant lint
+  void _ikNegY;
 }
 
 // Smooth natural gaze-and-pause curve (humans glance, settle on a point, then shift — never metronomic!)
@@ -3133,37 +3607,100 @@ export function applyHumanPose(rig: HumanRig, params: HumanPoseParams): void {
     rig.cigaretteProp.visible = showProps;
   }
 
-  const cigCycle = (((elapsed * 0.22 + phase * 0.37) % 1) + 1) % 1;
+  const cigCycle = (((elapsed * 0.20 + phase * 0.37) % 1) + 1) % 1;
   const puffFactor =
     rig.activity === 'cigarette' && showProps
       ? Math.sin(THREE.MathUtils.clamp((cigCycle - 0.08) / 0.22, 0, 1) * Math.PI)
       : 0;
+  // Gentle exhale pulse right after taking a puff!
+  const exhaleFactor =
+    rig.activity === 'cigarette' && showProps
+      ? Math.sin(THREE.MathUtils.clamp((cigCycle - 0.30) / 0.26, 0, 1) * Math.PI)
+      : 0;
   if (rig.cigEmberMat) {
-    rig.cigEmberMat.emissiveIntensity = 1.6 + puffFactor * 2.8 + Math.sin(elapsed * 9 + phase) * 0.25;
+    rig.cigEmberMat.emissiveIntensity = 1.7 + puffFactor * 3.1 + Math.sin(elapsed * 9 + phase) * 0.25;
   }
+
+  // 1. Direct curling smoke plume rising from the actual cigarette ember tip (plus exhale wisp!)
   if (rig.smokePuffs.length > 0) {
     const activeSmoke = rig.activity === 'cigarette' && showProps;
+    // Live ember origin in chest-local space tracking rest <-> lip-puff motion accurately
+    const emberX = THREE.MathUtils.lerp(0.24, 0.08, puffFactor);
+    const emberY = THREE.MathUtils.lerp(0.32, 0.49, puffFactor);
+    const emberZ = THREE.MathUtils.lerp(0.28, 0.19, puffFactor);
     for (let s = 0; s < rig.smokePuffs.length; s++) {
       const sp = rig.smokePuffs[s];
       sp.visible = activeSmoke;
       if (!activeSmoke) continue;
-      const t = (((elapsed * 0.42 + s / rig.smokePuffs.length + phase * 0.2) % 1) + 1) % 1;
-      const originX = 0.16 - puffFactor * 0.13;
-      const originY = 0.36 + puffFactor * 0.15;
-      const originZ = 0.32 - puffFactor * 0.14;
-      const driftX = Math.sin(elapsed * 2.1 + s * 2.3 + phase) * 0.06 * t + wind * 0.16 * t;
-      sp.position.set(originX + driftX, originY + t * 0.48, originZ + t * 0.08);
-      const sz = 0.06 + t * 0.24;
+      const t = (((elapsed * 0.36 + s / rig.smokePuffs.length + phase * 0.2) % 1) + 1) % 1;
+      const isExhalePuff = s === 4 && exhaleFactor > 0.08;
+      const ox = isExhalePuff ? 0.01 : emberX;
+      const oy = isExhalePuff ? 0.48 : emberY;
+      const oz = isExhalePuff ? 0.14 + t * 0.24 : emberZ + t * 0.10;
+      const curlX =
+        Math.sin(elapsed * 1.85 + s * 2.1 + t * 4.5 + phase) * (0.04 + t * 0.12) +
+        wind * 0.24 * t;
+      const curlZ = Math.cos(elapsed * 1.45 + s * 1.7 + t * 3.2 + phase) * (0.03 + t * 0.08);
+      sp.position.set(ox + curlX, oy + t * 0.62, oz + curlZ);
+      const sz = (isExhalePuff ? 0.12 : 0.055) + t * (isExhalePuff ? 0.44 : 0.34);
       sp.scale.set(sz, sz, 1);
-      (sp.material as THREE.SpriteMaterial).opacity =
-        Math.sin(t * Math.PI) * (0.24 + puffFactor * 0.16);
+      const env = Math.sin(t * Math.PI);
+      const baseAlpha = isExhalePuff ? 0.26 * exhaleFactor : 0.26 + puffFactor * 0.12;
+      (sp.material as THREE.SpriteMaterial).opacity = env * baseAlpha;
     }
   }
 
-  // Reset wrists & neck cleanly to neutral before pose-specific shaping
+  // 2. General ambient smoke haze hanging around smokers:
+  //    thicker close near the smoker (noticeable, never obscuring!) and thinner farther away!
+  if (rig.ambientSmokeClouds.length > 0) {
+    const activeSmoke = rig.activity === 'cigarette' && showProps;
+    const basePelvisY = mode === 'seated' ? rig.seatedPelvisY : rig.standingPelvisY;
+    for (let a = 0; a < rig.ambientSmokeClouds.length; a++) {
+      const amb = rig.ambientSmokeClouds[a];
+      amb.visible = activeSmoke;
+      if (!activeSmoke) continue;
+      const nearZone = a < 2; // 0,1 = closer, slightly thicker; 2,3 = wider outer drifting veil, thinner!
+      const driftPhase = elapsed * (nearZone ? 0.32 : 0.22) + phase * 1.7 + a * 1.57;
+      const radialDist = nearZone ? 0.36 + a * 0.24 : 1.15 + (a - 2) * 0.68;
+      const ax = Math.sin(driftPhase) * radialDist + wind * (nearZone ? 0.28 : 0.68);
+      const ay =
+        basePelvisY +
+        (nearZone ? 0.64 + a * 0.22 : 0.88 + (a - 2) * 0.30) +
+        Math.sin(driftPhase * 0.75 + a) * 0.12;
+      const az = Math.cos(driftPhase * 0.85) * radialDist * 0.72 + (nearZone ? 0.22 : 0.34);
+      amb.position.set(ax, ay, az);
+      const cloudSize = nearZone ? 0.95 + a * 0.32 : 1.75 + (a - 2) * 0.58;
+      amb.scale.set(cloudSize, cloudSize * 0.78, 1);
+      // Noticeable near smoker (~0.13-0.16), softer & thinner farther away (~0.055-0.08) — never blocks sight!
+      const pulse = 0.86 + Math.sin(elapsed * 0.9 + a * 1.9 + phase) * 0.14;
+      (amb.material as THREE.SpriteMaterial).opacity = (nearZone ? 0.145 : 0.068) * pulse;
+    }
+  }
+
+  // Reset wrists, neck & hand grip meshes cleanly to neutral before pose-specific shaping
   rig.leftHandGrp.rotation.set(0, 0, 0);
   rig.rightHandGrp.rotation.set(0, 0, 0);
+  rig.leftHandNormalMesh.visible = true;
+  rig.leftHandStrapMesh.visible = false;
+  rig.rightHandNormalMesh.visible = true;
+  rig.rightHandStrapMesh.visible = false;
   rig.neck.rotation.set(0, 0, 0);
+
+  const gripStrapWithArm = (sideSign: -1 | 1) => {
+    if (sideSign < 0) {
+      rig.leftHandNormalMesh.visible = false;
+      rig.leftHandStrapMesh.visible = true;
+    } else {
+      rig.rightHandNormalMesh.visible = false;
+      rig.rightHandStrapMesh.visible = true;
+    }
+    const strapTarget = params.strapTargetLocal ?? {
+      x: sideSign * 0.16,
+      y: 1.62,
+      z: 0.28,
+    };
+    solveStrapArmIK(rig, sideSign, strapTarget);
+  };
 
   const applyActivityUpperPose = (isStandingStrap: boolean) => {
     if (rig.activity === 'newspaper' && !isStandingStrap) {
@@ -3184,7 +3721,7 @@ export function applyHumanPose(rig: HumanRig, params: HumanPoseParams): void {
         Math.sin(elapsed * 0.3 + phase) * 0.025
       );
 
-      // Lock the newspaper margins EXACTLY between the left & right pinching hands for EVERY body build!
+      // Lock the newspaper margins EXACTLY between the left & right pinching hands, tilted naturally OUTWARD!
       if (rig.newspaperProp) {
         const lPalm = computeHandPalmInChest(rig.leftShoulder, rig.leftElbow, _fkV1);
         const lx = lPalm.x;
@@ -3194,20 +3731,18 @@ export function applyHumanPose(rig: HumanRig, params: HumanPoseParams): void {
         const spanX = Math.max(0.24, Math.abs(rPalm.x - lx));
         rig.newspaperProp.position.set(
           (lx + rPalm.x) * 0.5,
-          (ly + rPalm.y) * 0.5 + 0.042,
-          (lz + rPalm.z) * 0.5 + 0.014
+          (ly + rPalm.y) * 0.5 + 0.044,
+          (lz + rPalm.z) * 0.5 + 0.022
         );
         rig.newspaperProp.scale.set((spanX + 0.028) / 0.42, 1.0, 1.0);
-        rig.newspaperProp.rotation.set(-0.34, 0, pageRustle * 0.7);
+        rig.newspaperProp.rotation.set(0.26, 0, pageRustle * 0.65);
       }
       return true;
     }
     if (rig.activity === 'phone') {
       const scrollFlick = Math.sin(elapsed * 2.8 + phase) * 0.018;
       if (isStandingStrap) {
-        rig.leftShoulder.rotation.set(-2.55, 0.08, 0.12);
-        rig.leftElbow.rotation.set(-0.34, 0, 0);
-        rig.leftHandGrp.rotation.set(0.18, -0.3, 0.12);
+        gripStrapWithArm(-1);
       } else {
         // Natural relaxed left arm hanging softly by hip/waist while right hand holds phone!
         rig.leftShoulder.rotation.set(-0.10 + breath * 1.4, 0.06, 0.045);
@@ -3230,20 +3765,20 @@ export function applyHumanPose(rig: HumanRig, params: HumanPoseParams): void {
     }
     if (rig.activity === 'cigarette') {
       if (isStandingStrap) {
-        rig.leftShoulder.rotation.set(-2.55, 0.08, 0.12);
-        rig.leftElbow.rotation.set(-0.34, 0, 0);
-        rig.leftHandGrp.rotation.set(0.18, -0.3, 0.12);
+        gripStrapWithArm(-1);
       } else {
         rig.leftShoulder.rotation.set(-0.12 + breath * 1.2, 0.06, 0.048);
         rig.leftElbow.rotation.set(-0.36, 0, -0.06);
       }
-      // Smoothly bring V-gripped cigarette from relaxed chest poise up to lips during a puff!
-      rig.rightShoulder.rotation.set(-0.48 - puffFactor * 0.54, -0.16 - puffFactor * 0.26, -0.08);
-      rig.rightElbow.rotation.set(-0.98 - puffFactor * 0.78, 0, 0.2 + puffFactor * 0.22);
-      rig.rightHandGrp.rotation.set(-0.12 - puffFactor * 0.14, 0.52 + puffFactor * 0.52, 0.14);
+      // Natural calibrated 1-cigarette V-grip:
+      // Resting at chest height -> ember points cleanly outward (+X/+Z);
+      // Taking a puff -> orange filter (-X) smoothly meets lips while white shaft & lit ember (+X) point OUTWARD away from face!
+      rig.rightShoulder.rotation.set(-0.36 - puffFactor * 0.42, -0.14 - puffFactor * 0.24, -0.06);
+      rig.rightElbow.rotation.set(-1.02 - puffFactor * 0.64, 0, 0.18 + puffFactor * 0.24);
+      rig.rightHandGrp.rotation.set(0.06 - puffFactor * 0.10, 0.28 + puffFactor * 0.56, 0.08 - puffFactor * 0.04);
       const smokeLook = naturalGazePlateau(elapsed * 0.34 + phase, 2.0) * 0.18 * (1 - puffFactor * 0.75);
-      rig.neck.rotation.set(-puffFactor * 0.04, smokeLook * 0.35, 0);
-      rig.head.rotation.set(0.03 - puffFactor * 0.09, smokeLook * 0.65, 0.02);
+      rig.neck.rotation.set(-puffFactor * 0.03, smokeLook * 0.35, 0);
+      rig.head.rotation.set(0.02 - puffFactor * 0.07, smokeLook * 0.65, 0.02);
       return true;
     }
     return false;
@@ -3376,13 +3911,11 @@ export function applyHumanPose(rig: HumanRig, params: HumanPoseParams): void {
       rig.head.rotation.set(lookPitch * 0.65, lookYaw * 0.62, -sway * 0.22 + wShift * 0.03);
       const useRight = vStyle % 2 === 0;
       if (useRight) {
-        rig.rightShoulder.rotation.set(-2.55, -0.1, -0.14);
-        rig.rightElbow.rotation.set(-0.34, 0, 0);
+        gripStrapWithArm(1);
         rig.leftShoulder.rotation.set(-0.10 + sway * 0.32 + breath, 0.06, 0.048);
         rig.leftElbow.rotation.set(-0.32, 0, -0.05);
       } else {
-        rig.leftShoulder.rotation.set(-2.55, 0.1, 0.14);
-        rig.leftElbow.rotation.set(-0.34, 0, 0);
+        gripStrapWithArm(-1);
         rig.rightShoulder.rotation.set(-0.10 - sway * 0.32 + breath, -0.06, -0.048);
         rig.rightElbow.rotation.set(-0.32, 0, 0.05);
       }

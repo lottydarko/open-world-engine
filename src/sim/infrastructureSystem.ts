@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {
   CollisionWorld,
   DistrictSignSpec,
+  getRoadElevationAt,
+  NAMED_MAIN_ROADS,
   ROAD_WAYFINDING_SIGNS,
   SECONDARY_ROUNDABOUTS,
   SIGNALIZED_INTERSECTIONS,
@@ -20,6 +22,8 @@ export interface IntersectionSignalState {
 export interface InfrastructureHandles {
   root: THREE.Group;
   update: (elapsed: number, nightFactor: number) => void;
+  setPowerGridEnabled: (enabled: boolean) => void;
+  isPowerGridEnabled: () => boolean;
 }
 
 const SIGNAL_CYCLE_SEC = 24.0;
@@ -559,10 +563,92 @@ export function buildInfrastructureSystem(
     addRoadsideSign(offset * 0.72, -15.2, -Math.PI * 0.5, cwIconMat);
   }
 
+  // =========================================================================
+  // 4. OVERHEAD CYRILLIC / ENGLISH GANTRY SIGNS FOR ALL 24 NAMED MAIN ROADS (RD-01..RD-24)!
+  // =========================================================================
+  const createRoadGantryTexture = (code: string, cyrillic: string, english: string, districtId: string) => {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#092238';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = '#e2eef8';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(5, 5, 502, 118);
+
+    // Route code badge on left
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(14, 16, 108, 96);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(code, 68, 52);
+    ctx.font = 'bold 18px monospace';
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText(districtId, 68, 88);
+
+    // Cyrillic + English road name on right
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(cyrillic, 138, 48);
+    ctx.fillStyle = '#93c5fd';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(english.toUpperCase(), 138, 88);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  for (let i = 0; i < NAMED_MAIN_ROADS.length; i++) {
+    const rd = NAMED_MAIN_ROADS[i];
+    const roadY = getRoadElevationAt(rd.gantryX, rd.gantryZ);
+    const gantry = new THREE.Group();
+    gantry.position.set(rd.gantryX, roadY, rd.gantryZ);
+    gantry.rotation.y = rd.gantryYaw;
+
+    const span = 15.5;
+    const clearH = 6.9;
+    for (const side of [-span * 0.5, span * 0.5]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, clearH, 6), poleMat);
+      col.position.set(side, clearH * 0.5, 0);
+      gantry.add(col);
+    }
+    const truss = new THREE.Mesh(new THREE.BoxGeometry(span + 0.6, 0.34, 0.34), poleMat);
+    truss.position.set(0, clearH, 0);
+    gantry.add(truss);
+
+    const gTex = createRoadGantryTexture(rd.code, rd.cyrillic, rd.name, rd.districtId);
+    const gMat = new THREE.MeshStandardMaterial({
+      map: gTex,
+      emissiveMap: gTex,
+      emissive: new THREE.Color('#ffffff'),
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+    });
+    signGlowMats.push(gMat);
+
+    const boardFront = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.8), gMat);
+    boardFront.position.set(0, clearH + 0.1, 0.22);
+    gantry.add(boardFront);
+    const boardBack = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.8), gMat);
+    boardBack.rotation.y = Math.PI;
+    boardBack.position.set(0, clearH + 0.1, -0.22);
+    gantry.add(boardBack);
+
+    root.add(gantry);
+  }
+
+  let powerGridEnabled = true;
+
   const update = (elapsed: number, nightFactor: number) => {
-    const activeGlow = 2.4 + nightFactor * 1.4;
-    const offGlow = 0.03;
-    const signIntensity = 0.42 + nightFactor * 0.42;
+    const gridScale = powerGridEnabled ? 1.0 : 0.04;
+    const activeGlow = (2.4 + nightFactor * 1.4) * gridScale;
+    const offGlow = 0.02;
+    const signIntensity = (0.42 + nightFactor * 0.42) * (powerGridEnabled ? 1.0 : 0.12);
 
     for (let i = 0; i < signGlowMats.length; i++) {
       signGlowMats[i].emissiveIntensity = signIntensity;
@@ -581,11 +667,18 @@ export function buildInfrastructureSystem(
       rig.ewGreen.emissiveIntensity = st.ew === 'green' ? activeGlow : offGlow;
 
       rig.pedNSWalk.emissive.setHex(st.pedCrossNS ? 0x22ee88 : 0xff3328);
-      rig.pedNSWalk.emissiveIntensity = 1.6 + nightFactor * 0.8;
+      rig.pedNSWalk.emissiveIntensity = (1.6 + nightFactor * 0.8) * gridScale;
       rig.pedEWWalk.emissive.setHex(st.pedCrossEW ? 0x22ee88 : 0xff3328);
-      rig.pedEWWalk.emissiveIntensity = 1.6 + nightFactor * 0.8;
+      rig.pedEWWalk.emissiveIntensity = (1.6 + nightFactor * 0.8) * gridScale;
     }
   };
 
-  return { root, update };
+  return {
+    root,
+    update,
+    setPowerGridEnabled: (enabled: boolean) => {
+      powerGridEnabled = enabled;
+    },
+    isPowerGridEnabled: () => powerGridEnabled,
+  };
 }

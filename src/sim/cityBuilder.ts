@@ -4,6 +4,7 @@ import {
   BUILDINGS,
   BuildingSpec,
   CollisionWorld,
+  getRoadElevationAt,
   getTerrainHeight,
   isNearAnyRoad,
   isNearMetroTrack,
@@ -18,6 +19,14 @@ import {
   VenueKind,
 } from './mapData';
 import { TextureLibrary } from './textures';
+import {
+  ArchipelagoCallbacks,
+  InteriorRegistry,
+} from './interiors/interiorRegistry';
+import { buildSector4WoodlandsAndMountains } from './islands/sector4_WoodlandsAndMountains';
+import { buildIsland2GridPrisonAndGhettos } from './islands/island2_GridPrisonAndGhettos';
+import { buildIsland3StargatePeninsula } from './islands/island3_StargatePeninsula';
+import { buildIsland4ElysiaAndHarbor } from './islands/island4_ElysiaAndHarbor';
 
 export interface CityHandles {
   root: THREE.Group;
@@ -27,6 +36,7 @@ export interface CityHandles {
   streetLightPositions: THREE.Vector3[];
   pooledStreetLights: THREE.PointLight[];
   oceanMat: THREE.MeshPhysicalMaterial;
+  setPowerGridEnabled: (enabled: boolean) => void;
   update: (
     dt: number,
     elapsed: number,
@@ -649,16 +659,36 @@ function createRussianBillboardMaterial(
   return mat;
 }
 
-// Extrude a ribbon strip along a polyline at height y with CORRECT UPWARD (+Y) FRONT-FACE WINDING!
+// Extrude a ribbon strip along a polyline following smooth terrain/bridge elevation grades!
 function createRoadRibbonGeometry(
-  points: Vec2[],
+  rawPoints: Vec2[],
   width: number,
-  y: number,
+  yOffset: number,
   uvRepeatMeters = 14
 ): THREE.BufferGeometry {
+  // Subdivide any long segment (> 18m) in the archipelago region so bridge arches & mountain passes curve smoothly!
+  const points: Vec2[] = [];
+  for (let i = 0; i < rawPoints.length; i++) {
+    const cur = rawPoints[i];
+    points.push(cur);
+    if (i < rawPoints.length - 1) {
+      const nxt = rawPoints[i + 1];
+      const segLen = Math.hypot(nxt.x - cur.x, nxt.z - cur.z);
+      if (segLen > 18 && (cur.x > 480 || nxt.x > 480)) {
+        const steps = Math.min(28, Math.ceil(segLen / 14));
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          points.push({
+            x: cur.x + (nxt.x - cur.x) * t,
+            z: cur.z + (nxt.z - cur.z) * t,
+          });
+        }
+      }
+    }
+  }
+
   const halfW = width * 0.5;
   const positions: number[] = [];
-  const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
@@ -694,17 +724,20 @@ function createRoadRibbonGeometry(
 
     const rx = -tz;
     const rz = tx;
+    const lx = p.x - rx * halfW;
+    const lz = p.z - rz * halfW;
+    const rpx = p.x + rx * halfW;
+    const rpz = p.z + rz * halfW;
+    const centerElev = getRoadElevationAt(p.x, p.z);
 
-    positions.push(p.x - rx * halfW, y, p.z - rz * halfW);
-    positions.push(p.x + rx * halfW, y, p.z + rz * halfW);
-    normals.push(0, 1, 0, 0, 1, 0);
+    positions.push(lx, centerElev + yOffset, lz);
+    positions.push(rpx, centerElev + yOffset, rpz);
 
     const v = accumDist / uvRepeatMeters;
     uvs.push(0, v, 1, v);
 
     if (i < points.length - 1) {
       const base = i * 2;
-      // Counter-clockwise when viewed from +Y above so every single road & sidewalk renders solidly!
       indices.push(base, base + 1, base + 2);
       indices.push(base + 1, base + 3, base + 2);
     }
@@ -712,9 +745,9 @@ function createRoadRibbonGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -1194,7 +1227,9 @@ function createBuildingMesh(
 
 export function buildCityWorld(
   textures: TextureLibrary,
-  collisionWorld: CollisionWorld
+  collisionWorld: CollisionWorld,
+  registry?: InteriorRegistry,
+  callbacks?: ArchipelagoCallbacks
 ): CityHandles {
   const root = new THREE.Group();
   const rng = mulberry32(20261126);
@@ -1224,9 +1259,9 @@ export function buildCityWorld(
   };
 
   // =========================================================================
-  // 1. DARK ICY BALTIC / NORTHERN SEA OCEAN PLANE
+  // 1. DARK ICY BALTIC / NORTHERN SEA OCEAN PLANE (Expanded for Full 5-Region Archipelago!)
   // =========================================================================
-  const oceanGeo = new THREE.PlaneGeometry(4200, 4200, 1, 1);
+  const oceanGeo = new THREE.PlaneGeometry(7600, 5600, 1, 1);
   oceanGeo.rotateX(-Math.PI * 0.5);
   const oceanMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#0c1b29'),
@@ -1237,12 +1272,12 @@ export function buildCityWorld(
     envMapIntensity: 1.25,
   });
   const ocean = new THREE.Mesh(oceanGeo, oceanMat);
-  ocean.position.y = -2.2;
+  ocean.position.set(900, -2.2, 0);
   ocean.receiveShadow = true;
   root.add(ocean);
 
   // =========================================================================
-  // 2. DARK RAIN-SOAKED GRASS & EARTH ISLAND TERRAIN (ZERO SNOW!)
+  // 2. ISLAND 1 (NOVAYA KALUGA — UNTOUCHED!) + ARCHIPELAGO HILLS & VALLEYS TERRAIN MESH
   // =========================================================================
   const terrainSize = 1800;
   const segs = 128;
@@ -1252,7 +1287,8 @@ export function buildCityWorld(
   for (let i = 0; i < posAttr.count; i++) {
     const vx = posAttr.getX(i);
     const vz = posAttr.getZ(i);
-    posAttr.setY(i, getTerrainHeight(vx, vz));
+    // Avoid double-overlapping Archipelago terrain east of x=520
+    posAttr.setY(i, vx > 525 ? -3.4 : getTerrainHeight(vx, vz));
   }
   terrainGeo.computeVertexNormals();
 
@@ -1267,6 +1303,27 @@ export function buildCityWorld(
   const terrain = new THREE.Mesh(terrainGeo, terrainMat);
   terrain.receiveShadow = true;
   root.add(terrain);
+
+  // Sculpted Grand Archipelago East Terrain (Sector 4 Mountains +28m, Island 2 Marshes/Valleys, Island 3 Crater -8m, Island 4 Resort +18m)
+  const archW = 2240;
+  const archD = 1640;
+  const archOffsetX = 1600;
+  const archGeo = new THREE.PlaneGeometry(archW, archD, 136, 104);
+  archGeo.rotateX(-Math.PI * 0.5);
+  const archPos = archGeo.attributes.position;
+  for (let i = 0; i < archPos.count; i++) {
+    const wx = archPos.getX(i) + archOffsetX;
+    const wz = archPos.getZ(i);
+    // Keep open water under Gate 12 & Golden Gate-II bridges depressed so bridges span cleanly over water!
+    const sd = signedLandDistance(wx, wz);
+    const h = sd <= -10 ? -3.4 : getTerrainHeight(wx, wz);
+    archPos.setY(i, h);
+  }
+  archGeo.computeVertexNormals();
+  const archTerrain = new THREE.Mesh(archGeo, terrainMat);
+  archTerrain.position.x = archOffsetX;
+  archTerrain.receiveShadow = true;
+  root.add(archTerrain);
 
   // =========================================================================
   // 3. CRYSTAL-CLEAR SMOOTH BLACK TWO-LANE WET ASPHALT ROADS (DOUBLE YELLOW & DOTTED YELLOW!)
@@ -2164,6 +2221,38 @@ export function buildCityWorld(
     pooledStreetLights.push(pl);
   }
 
+  // =========================================================================
+  // 12. MODULAR GRAND ARCHIPELAGO OUTER REGIONS (Sector 4, Island 2, Island 3, Island 4!)
+  // =========================================================================
+  const effectiveRegistry = registry ?? new InteriorRegistry();
+  const effectiveCallbacks: ArchipelagoCallbacks = callbacks ?? {
+    toggleGridPower: () => true,
+    isGridPowerOnline: () => true,
+    teleportPlayer: () => {},
+    drinkCoffee: (s) => `Hot espresso served at ${s}`,
+  };
+
+  const sector4Mod = buildSector4WoodlandsAndMountains(textures, collisionWorld);
+  const island2Mod = buildIsland2GridPrisonAndGhettos(
+    textures,
+    collisionWorld,
+    effectiveRegistry,
+    effectiveCallbacks
+  );
+  const island3Mod = buildIsland3StargatePeninsula(
+    textures,
+    collisionWorld,
+    effectiveRegistry,
+    effectiveCallbacks
+  );
+  const island4Mod = buildIsland4ElysiaAndHarbor(
+    textures,
+    collisionWorld,
+    effectiveRegistry
+  );
+  root.add(sector4Mod.root, island2Mod.root, island3Mod.root, island4Mod.root);
+
+  let powerGridOnline = true;
   const bestIndices = [0, 0, 0, 0];
   const bestDists = [Infinity, Infinity, Infinity, Infinity];
 
@@ -2175,20 +2264,26 @@ export function buildCityWorld(
   ) => {
     radarDish.rotation.y += dt * 0.65;
 
-    const blink = Math.sin(elapsed * 4.0) > 0.2 ? 2.4 : 0.2;
+    sector4Mod.update(dt, elapsed, nightFactor);
+    island2Mod.update(dt, elapsed, nightFactor);
+    island3Mod.update(dt, elapsed, nightFactor);
+    island4Mod.update(dt, elapsed, nightFactor);
+
+    const gridScale = powerGridOnline ? 1.0 : 0.08;
+    const blink = (Math.sin(elapsed * 4.0) > 0.2 ? 2.4 : 0.2) * (powerGridOnline ? 1.0 : 0.45);
     for (let i = 0; i < beaconLights.length; i++) {
       beaconLights[i].emissiveIntensity = blink;
     }
 
-    // Crisp, rich neon glow contrasting cleanly against the dark rainy night sky (never blown-out white!)
-    const neonGlow = 0.95 + nightFactor * 0.65;
+    // Crisp, rich neon glow contrasting cleanly against the dark rainy night sky (dims during Grid Blackout!)
+    const neonGlow = (0.95 + nightFactor * 0.65) * gridScale;
     for (let i = 0; i < neonAnimatedMats.length; i++) {
       neonAnimatedMats[i].emissiveIntensity = neonGlow;
     }
 
-    streetLampBulbsMat.emissiveIntensity = 0.3 + nightFactor * 1.1;
+    streetLampBulbsMat.emissiveIntensity = (0.3 + nightFactor * 1.1) * gridScale;
 
-    if (nightFactor > 0.06 && streetLightPositions.length >= 4) {
+    if (powerGridOnline && nightFactor > 0.06 && streetLightPositions.length >= 4) {
       bestDists[0] = bestDists[1] = bestDists[2] = bestDists[3] = Infinity;
       for (let i = 0; i < streetLightPositions.length; i++) {
         const p = streetLightPositions[i];
@@ -2206,7 +2301,6 @@ export function buildCityWorld(
           bestIndices[slot] = i;
         }
       }
-      // Realistic calm streetlamp illumination (decay=2.0, intensity=5.8) — ZERO blinding hotspot on car roof!
       const intensity = nightFactor * 5.8;
       for (let k = 0; k < 4; k++) {
         pooledStreetLights[k].position.copy(streetLightPositions[bestIndices[k]]);
@@ -2227,6 +2321,9 @@ export function buildCityWorld(
     streetLightPositions,
     pooledStreetLights,
     oceanMat,
+    setPowerGridEnabled: (enabled: boolean) => {
+      powerGridOnline = enabled;
+    },
     update,
   };
 }

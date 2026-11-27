@@ -16,6 +16,8 @@ export interface Vec2 {
 
 export interface RoadSegment {
   id: string;
+  code?: string; // RD-01 .. RD-24
+  districtId?: string; // D1 .. D10
   name?: string;
   cyrillicName?: string;
   points: Vec2[]; // world meters
@@ -80,11 +82,29 @@ export interface ColliderBox {
 
 export interface MetroStationSpec {
   id: string;
+  code: string; // STN-1 .. STN-8
   name: string;
   cyrillic: string;
+  district: string;
   x: number;
   z: number;
   trackY: number;
+  zoneKind: 'surface' | 'underground' | 'subsurface' | 'elevated';
+  footprintW: number; // 36m
+  footprintD: number; // 24m
+}
+
+export interface Vec3Pt {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface RoadInfo {
+  code: string;
+  name: string;
+  cyrillic: string;
+  districtId: string;
 }
 
 export interface BusStopSpec {
@@ -243,16 +263,89 @@ function distToPolygonEdge(x: number, z: number, poly: Vec2[]): number {
   return Math.sqrt(minD2);
 }
 
+// =========================================================================
+// ARCHIPELAGO ISLAND POLYGONS (World Meters — Preserves Island 1 Untouched!)
+// =========================================================================
+export const SECTOR4_HIGHLAND_POLY: Vec2[] = [
+  { x: 465, z: -560 },
+  { x: 690, z: -610 },
+  { x: 915, z: -475 },
+  { x: 925, z: -150 },
+  { x: 760, z: -45 },
+  { x: 525, z: -105 },
+];
+
+export const ISLAND2_POLY: Vec2[] = [
+  { x: 895, z: -510 },
+  { x: 1490, z: -535 },
+  { x: 1620, z: -260 },
+  { x: 1645, z: 225 },
+  { x: 1795, z: 395 },
+  { x: 1775, z: 485 },
+  { x: 1555, z: 580 },
+  { x: 965, z: 575 },
+  { x: 880, z: 245 },
+  { x: 875, z: -185 },
+];
+
+export const ISLAND3_STARGATE_POLY: Vec2[] = [
+  { x: 1665, z: -655 },
+  { x: 2155, z: -670 },
+  { x: 2265, z: -415 },
+  { x: 2220, z: -110 },
+  { x: 1850, z: -75 },
+  { x: 1635, z: -260 },
+];
+
+export const ISLAND4_ELYSIA_POLY: Vec2[] = [
+  { x: 1935, z: 55 },
+  { x: 2365, z: 45 },
+  { x: 2505, z: 280 },
+  { x: 2475, z: 625 },
+  { x: 2145, z: 675 },
+  { x: 1935, z: 540 },
+  { x: 1905, z: 270 },
+];
+
+export const LIGHTHOUSE_ROCK_CENTER: Vec2 = { x: 1805, z: 695 };
+export const LIGHTHOUSE_ROCK_RADIUS = 44;
+
 export function signedLandDistance(x: number, z: number): number {
   const inIsland = pointInPolygon(x, z, ISLAND_POLY);
   const dIsland = distToPolygonEdge(x, z, ISLAND_POLY);
-  const sIsland = inIsland ? dIsland : -dIsland;
+  let best = inIsland ? dIsland : -dIsland;
 
   const inMain = pointInPolygon(x, z, MAINLAND_POLY);
   const dMain = distToPolygonEdge(x, z, MAINLAND_POLY);
-  const sMain = inMain ? dMain : -dMain;
+  best = Math.max(best, inMain ? dMain : -dMain);
 
-  return Math.max(sIsland, sMain);
+  // Fast coarse bounds checks so Island 1 hot loops pay ~zero extra cost!
+  if (x > 420 && z < 40) {
+    const inS4 = pointInPolygon(x, z, SECTOR4_HIGHLAND_POLY);
+    const dS4 = distToPolygonEdge(x, z, SECTOR4_HIGHLAND_POLY);
+    best = Math.max(best, inS4 ? dS4 : -dS4);
+  }
+  if (x > 820 && x < 1860 && z > -600 && z < 650) {
+    const inI2 = pointInPolygon(x, z, ISLAND2_POLY);
+    const dI2 = distToPolygonEdge(x, z, ISLAND2_POLY);
+    best = Math.max(best, inI2 ? dI2 : -dI2);
+  }
+  if (x > 1580 && z < 20) {
+    const inI3 = pointInPolygon(x, z, ISLAND3_STARGATE_POLY);
+    const dI3 = distToPolygonEdge(x, z, ISLAND3_STARGATE_POLY);
+    best = Math.max(best, inI3 ? dI3 : -dI3);
+  }
+  if (x > 1860 && z > -20) {
+    const inI4 = pointInPolygon(x, z, ISLAND4_ELYSIA_POLY);
+    const dI4 = distToPolygonEdge(x, z, ISLAND4_ELYSIA_POLY);
+    best = Math.max(best, inI4 ? dI4 : -dI4);
+  }
+  if (x > 1720 && z > 610) {
+    const dLight = LIGHTHOUSE_ROCK_RADIUS - Math.hypot(x - LIGHTHOUSE_ROCK_CENTER.x, z - LIGHTHOUSE_ROCK_CENTER.z);
+    best = Math.max(best, dLight);
+  }
+
+  return best;
 }
 
 function pts(coords: [number, number][]): Vec2[] {
@@ -847,49 +940,330 @@ export function buildRoadNetwork(): RoadSegment[] {
     railyard_roundabout: ['Depot-4 Harbor Ring', 'ПОРТОВОЕ КОЛЬЦО'],
     north_avenue: ['North Prospect', 'СЕВЕРНЫЙ ПРОСПЕКТ'],
     south_avenue: ['South Prospect', 'ЮЖНЫЙ ПРОСПЕКТ'],
-    east_avenue: ['East Prospect', 'ВОСТОЧНЫЙ ПРОСПЕКТ'],
-    west_avenue: ['West Prospect', 'ЗАПАДНЫЙ ПРОСПЕКТ'],
-    nw_diagonal: ['Victory Blvd', 'БУЛЬВАР ПОБЕДЫ'],
-    ne_diagonal: ['Cosmonaut Ave', 'ПР. КОСМОНАВТОВ'],
-    sw_diagonal: ['Garrison Hwy', 'ГАРНИЗОННОЕ ШОССЕ'],
-    se_diagonal: ['Harbor Ave', 'ПОРТОВЫЙ ПРОСПЕКТ'],
-    tiny_bridge_approach: ['Mainland Bridge', 'МАТЕРИКОВЫЙ МОСТ'],
-    north_west_promenade: ['West Promenade', 'ЗАПАДНАЯ НАБЕРЕЖНАЯ'],
-    north_east_coastal: ['NE Coastal Ring', 'СЕВЕРО-ВОСТ. КОЛЬЦО'],
-    east_south_coastal: ['East Bay Ring', 'ВОСТОЧНАЯ НАБЕРЕЖНАЯ'],
-    south_coastal_prison: ['South Coastal Rd', 'ЮЖНАЯ НАБЕРЕЖНАЯ'],
-    dense_urban_st_west: ['Dense Urban St', 'ПЛОТНАЯ УЛИЦА'],
-    dense_urban_st_east: ['Dense Urban St East', 'ПЛОТНАЯ ВОСТОЧНАЯ'],
-    railyard_north_link: ['East Sector Blvd', 'ВОСТОЧНЫЙ БУЛЬВАР'],
-    railyard_south_access: ['Depot Freight St', 'УЛ. ДЕПО-4'],
-    dock_connector: ['Pier Access Rd', 'ПРИЧАЛЬНЫЙ ПР.'],
-    garrison_north_link: ['Garrison North Rd', 'СЕВ. ГАРНИЗОННАЯ'],
-    garrison_south_link: ['Garrison South Rd', 'ЮЖН. ГАРНИЗОННАЯ'],
-    garrison_west_link: ['West Forest Ring', 'ЗАП. ЛЕСНАЯ УЛ.'],
-    garrison_east_link: ['Central South Crosstown', 'ЮЖНАЯ ПОПЕРЕЧНАЯ'],
+    east_avenue: ['Sobornaya Avenue', 'СОБОРНЫЙ ПРОСПЕКТ'],
+    west_avenue: ['Prospekt Kalinina', 'ПРОСПЕКТ КАЛИНИНА'],
+    nw_diagonal: ['Ulitsa Gagarina', 'УЛИЦА ГАГАРИНА'],
+    ne_diagonal: ['Nevsky Boulevard', 'НЕВСКИЙ БУЛЬВАР'],
+    sw_diagonal: ['Garrison Perimeter Road', 'ГАРНИЗОННОЕ КОЛЬЦО'],
+    se_diagonal: ['Portovoye Shosse', 'ПОРТОВОЕ ШОССЕ'],
+    tiny_bridge_approach: ['SW Mainland Access Bridge', 'ЮГО-ЗАПАДНЫЙ МОСТ'],
+    north_west_promenade: ['Ulitsa Severnaya', 'УЛИЦА СЕВЕРНАЯ'],
+    north_east_coastal: ['Nevsky Boulevard', 'НЕВСКИЙ БУЛЬВАР'],
+    east_south_coastal: ['Portovoye Shosse', 'ПОРТОВОЕ ШОССЕ'],
+    south_coastal_prison: ['Reinstach Causeway', 'ДАМБА РЕЙНШТАХА'],
+    dense_urban_st_west: ['Aptechny Alley', 'АПТЕЧНЫЙ ПЕРЕУЛОК'],
+    dense_urban_st_east: ['Zavodskaya Alley', 'ЗАВОДСКАЯ АЛЛЕЯ'],
+    railyard_north_link: ['Zavodskaya Alley', 'ЗАВОДСКАЯ АЛЛЕЯ'],
+    railyard_south_access: ['Portovoye Shosse', 'ПОРТОВОЕ ШОССЕ'],
+    dock_connector: ['Portovoye Shosse', 'ПОРТОВОЕ ШОССЕ'],
+    garrison_north_link: ['Garrison Perimeter Road', 'ГАРНИЗОННОЕ КОЛЬЦО'],
+    garrison_south_link: ['Reinstach Causeway', 'ДАМБА РЕЙНШТАХА'],
+    garrison_west_link: ['Garrison Perimeter Road', 'ГАРНИЗОННОЕ КОЛЬЦО'],
+    garrison_east_link: ['Reinstach Causeway', 'ДАМБА РЕЙНШТАХА'],
   };
+
+  // Official RD-01 .. RD-12 code & district tags for Island 1 main roads
+  const roadCodeMap: Record<string, [string, string]> = {
+    west_avenue: ['RD-01', 'D1'],
+    north_west_promenade: ['RD-02', 'D1'],
+    nw_diagonal: ['RD-03', 'D1'],
+    dense_urban_st_west: ['RD-04', 'D1'],
+    central_roundabout: ['RD-05', 'D2'],
+    east_avenue: ['RD-06', 'D2'],
+    ne_diagonal: ['RD-07', 'D2'],
+    north_east_coastal: ['RD-07', 'D2'],
+    sw_diagonal: ['RD-08', 'D3'],
+    garrison_north_link: ['RD-08', 'D3'],
+    garrison_west_link: ['RD-08', 'D3'],
+    south_coastal_prison: ['RD-09', 'D3'],
+    garrison_south_link: ['RD-09', 'D3'],
+    garrison_east_link: ['RD-09', 'D3'],
+    tiny_bridge_approach: ['RD-10', 'D3'],
+    se_diagonal: ['RD-11', 'D4'],
+    east_south_coastal: ['RD-11', 'D4'],
+    railyard_south_access: ['RD-11', 'D4'],
+    dock_connector: ['RD-11', 'D4'],
+    dense_urban_st_east: ['RD-12', 'D4'],
+    railyard_north_link: ['RD-12', 'D4'],
+  };
+
+  // =========================================================================
+  // ARCHIPELAGO NAMED MAIN ROADS RD-13 .. RD-24 (Sector 4, Islands 2, 3 & 4!)
+  // =========================================================================
+  const rawPts = (coords: [number, number][]): Vec2[] =>
+    coords.map(([x, z]) => ({ x, z }));
+
+  const archipelagoRoads: RoadSegment[] = [
+    // RD-13: Pereval Mountain Pass (Winding +28m mountain switchback & -4m dark pine valley!)
+    {
+      id: 'rd_13_pereval_pass',
+      code: 'RD-13',
+      districtId: 'D5',
+      name: 'Pereval Mountain Pass',
+      cyrillicName: 'ПЕРЕВАЛ СЕКТОР-4',
+      kind: 'avenue',
+      width: 18.5,
+      icyBias: 0.45,
+      points: rawPts([
+        [490, -295],
+        [565, -355],
+        [650, -455],
+        [755, -430],
+        [835, -330],
+        [845, -210],
+        [745, -130],
+        [595, -60],
+        [545, 86],
+      ]),
+    },
+    // RD-14: Watchtower Ridge Trail (High ridge defensive road overlooking Sector 4 peaks)
+    {
+      id: 'rd_14_watchtower_ridge',
+      code: 'RD-14',
+      districtId: 'D5',
+      name: 'Watchtower Ridge Trail',
+      cyrillicName: 'ХРЕБЕТ ВЫШЕК',
+      kind: 'street',
+      width: 14.5,
+      icyBias: 0.52,
+      points: rawPts([
+        [650, -455],
+        [720, -525],
+        [845, -480],
+        [895, -355],
+        [835, -330],
+      ]),
+    },
+    // RD-15: Gate 12 Reinforced Transit Bridge (Connects Island 1 -> Island 2 over shipping strait!)
+    {
+      id: 'rd_15_gate12_bridge',
+      code: 'RD-15',
+      districtId: 'D5',
+      name: 'Gate 12 Reinforced Transit Bridge',
+      cyrillicName: 'МОСТ ВОРОТА-12',
+      kind: 'bridge',
+      width: 22.0,
+      icyBias: 0.36,
+      points: rawPts([
+        [515, 86],
+        [620, 86],
+        [735, 86],
+        [850, 86],
+        [955, 86],
+      ]),
+    },
+    // RD-16: Bolotny Plankway (Raised undulating marsh road across D6 Evergladian High Marshes)
+    {
+      id: 'rd_16_bolotny_plankway',
+      code: 'RD-16',
+      districtId: 'D6',
+      name: 'Bolotny Plankway',
+      cyrillicName: 'БОЛОТНЫЙ НАСТИЛ',
+      kind: 'coastal',
+      width: 16.5,
+      icyBias: 0.58,
+      points: rawPts([
+        [955, 86],
+        [980, -90],
+        [1035, -270],
+        [1160, -405],
+        [1345, -435],
+        [1490, -340],
+        [1565, -210],
+      ]),
+    },
+    // RD-17: Institutskaya Street (Forensics Bureau main artery across central Island 2)
+    {
+      id: 'rd_17_institutskaya',
+      code: 'RD-17',
+      districtId: 'D7',
+      name: 'Institutskaya Street',
+      cyrillicName: 'ИНСТИТУТСКАЯ УЛИЦА',
+      kind: 'avenue',
+      width: 21.0,
+      icyBias: 0.34,
+      points: rawPts([
+        [955, 86],
+        [1135, 86],
+        [1325, 78],
+        [1520, 88],
+        [1595, 195],
+      ]),
+    },
+    // RD-18: Khrushchevka Ring Road (Cracked sunken -2.5m valley loop flanked by +7m 1960s terraced hills!)
+    {
+      id: 'rd_18_khrushchevka_ring',
+      code: 'RD-18',
+      districtId: 'D7',
+      name: 'Khrushchevka Ring Road',
+      cyrillicName: 'КОЛЬЦО ХРУЩЁВОК',
+      kind: 'street',
+      width: 17.5,
+      icyBias: 0.42,
+      points: rawPts([
+        [1135, 86],
+        [1165, -85],
+        [1355, -125],
+        [1505, -45],
+        [1520, 88],
+        [1435, 205],
+        [1230, 215],
+        [1135, 86],
+      ]),
+    },
+    // RD-19: Energetikov Highway (Industrial Prison, POW Camp & Main Electrical Grid Field!)
+    {
+      id: 'rd_19_energetikov_hwy',
+      code: 'RD-19',
+      districtId: 'D8',
+      name: 'Energetikov Highway',
+      cyrillicName: 'ШОССЕ ЭНЕРГЕТИКОВ',
+      kind: 'avenue',
+      width: 21.0,
+      icyBias: 0.35,
+      points: rawPts([
+        [1030, 86],
+        [1035, 275],
+        [1085, 455],
+        [1285, 485],
+        [1485, 445],
+        [1585, 260],
+      ]),
+    },
+    // RD-20: Turbine Service Road (Connects POW Camp turbines & Electrical Grid substation)
+    {
+      id: 'rd_20_turbine_service',
+      code: 'RD-20',
+      districtId: 'D8',
+      name: 'Turbine Service Road',
+      cyrillicName: 'ТУРБИННАЯ ДОРОГА',
+      kind: 'street',
+      width: 15.5,
+      icyBias: 0.4,
+      points: rawPts([
+        [1035, 275],
+        [1225, 315],
+        [1395, 335],
+        [1485, 445],
+      ]),
+    },
+    // RD-21: Spit Contraband Quay (Narrow peninsula road out to The Spit Black Market Docks)
+    {
+      id: 'rd_21_spit_quay',
+      code: 'RD-21',
+      districtId: 'D8',
+      name: 'Spit Contraband Quay',
+      cyrillicName: 'КОСА · ПРИЧАЛ',
+      kind: 'coastal',
+      width: 15.0,
+      icyBias: 0.46,
+      points: rawPts([
+        [1485, 445],
+        [1625, 442],
+        [1745, 435],
+      ]),
+    },
+    // RD-22: Secrecy Beltway Ring-9 (Island 3 Stargate Peninsula +14m basalt perimeter encircling -8m Ark crater!)
+    {
+      id: 'rd_22_ring9_beltway',
+      code: 'RD-22',
+      districtId: 'D9',
+      name: 'Secrecy Beltway Ring-9',
+      cyrillicName: 'КОЛЬЦО СЕКРЕТНОСТИ-9',
+      kind: 'avenue',
+      width: 19.0,
+      icyBias: 0.44,
+      points: rawPts([
+        [1565, -210],
+        [1715, -245],
+        [1765, -495],
+        [1975, -595],
+        [2175, -475],
+        [2165, -215],
+        [1955, -135],
+        [1715, -245],
+      ]),
+    },
+    // RD-23: Golden Gate-II Luxury Causeway (+22m arched crimson suspension bridge to Island 4!)
+    {
+      id: 'rd_23_golden_gate_2',
+      code: 'RD-23',
+      districtId: 'D10',
+      name: 'Golden Gate-II Luxury Causeway',
+      cyrillicName: 'МОСТ ЗОЛОТЫЕ ВОРОТА-II',
+      kind: 'bridge',
+      width: 23.0,
+      icyBias: 0.25,
+      points: rawPts([
+        [1585, 260],
+        [1695, 260],
+        [1785, 260],
+        [1875, 260],
+        [1975, 260],
+      ]),
+    },
+    // RD-24: Elysia Terraced Promenade (Spiraling +18m hillside luxury resort boulevard & Freight Harbor!)
+    {
+      id: 'rd_24_elysia_promenade',
+      code: 'RD-24',
+      districtId: 'D10',
+      name: 'Elysia Terraced Promenade',
+      cyrillicName: 'ПРОМЕНАД ЭЛИЗИИ',
+      kind: 'avenue',
+      width: 20.5,
+      icyBias: 0.22,
+      points: rawPts([
+        [1975, 260],
+        [2115, 165],
+        [2315, 145],
+        [2425, 295],
+        [2385, 515],
+        [2175, 585],
+        [2005, 485],
+        [1975, 260],
+      ]),
+    },
+  ];
+
+  roads.push(...archipelagoRoads);
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
     if (r.kind === 'roundabout') r.width = Math.max(r.width, 26.5);
-    else if (r.kind === 'avenue') r.width = Math.max(r.width, 24.5);
-    else if (r.kind === 'coastal') r.width = Math.max(r.width, 22.5);
+    else if (r.kind === 'avenue') r.width = Math.max(r.width, 20.5);
+    else if (r.kind === 'coastal') r.width = Math.max(r.width, 15.5);
     else if (r.kind === 'bridge') r.width = Math.max(r.width, 21.5);
-    else if (r.kind === 'street') r.width = Math.max(r.width, 15.8);
+    else if (r.kind === 'street') r.width = Math.max(r.width, 14.5);
 
-    const lbl = roadLabels[r.id];
-    if (lbl) {
-      r.name = lbl[0];
-      r.cyrillicName = lbl[1];
-    } else if (r.id.startsWith('d1_')) {
-      r.name = `Commercial St ${i % 9 + 1}`;
-      r.cyrillicName = `ТОРГОВАЯ УЛ. ${i % 9 + 1}`;
-    } else if (r.id.startsWith('d2_')) {
-      r.name = `Sector 2 St ${i % 9 + 1}`;
-      r.cyrillicName = `ЖИЛАЯ УЛ. ${i % 9 + 1}`;
-    } else {
-      r.name = 'Island Ring Rd';
-      r.cyrillicName = 'ОСТРОВНАЯ УЛ.';
+    if (!r.name) {
+      const lbl = roadLabels[r.id];
+      if (lbl) {
+        r.name = lbl[0];
+        r.cyrillicName = lbl[1];
+      } else if (r.id === 'central_roundabout') {
+        r.name = 'Reliquary Ring Boulevard';
+        r.cyrillicName = 'БУЛЬВАР РЕЛИКВАРИЯ';
+      } else if (r.id.startsWith('d1_')) {
+        r.code = r.code ?? 'RD-04';
+        r.districtId = r.districtId ?? 'D1';
+        r.name = `Aptechny Alley · Block ${(i % 8) + 1}`;
+        r.cyrillicName = `АПТЕЧНЫЙ ПЕР. ${(i % 8) + 1}`;
+      } else if (r.id.startsWith('d2_')) {
+        r.code = r.code ?? 'RD-07';
+        r.districtId = r.districtId ?? 'D2';
+        r.name = `Nevsky Sector St ${(i % 8) + 1}`;
+        r.cyrillicName = `НЕВСКАЯ УЛ. ${(i % 8) + 1}`;
+      } else {
+        r.code = r.code ?? 'RD-05';
+        r.districtId = r.districtId ?? 'D2';
+        r.name = 'Reliquary Ring Boulevard';
+        r.cyrillicName = 'БУЛЬВАР РЕЛИКВАРИЯ';
+      }
+    }
+    const tagged = roadCodeMap[r.id];
+    if (tagged) {
+      r.code = r.code ?? tagged[0];
+      r.districtId = r.districtId ?? tagged[1];
     }
   }
 
@@ -899,95 +1273,194 @@ export function buildRoadNetwork(): RoadSegment[] {
 export const ROADS: RoadSegment[] = buildRoadNetwork();
 
 // =========================================================================
-// PERIMETER ELEVATED METRO RAIL LOOP RUNNING STRICTLY AROUND THE ISLAND!
-// Never cuts through interior city blocks or buildings — hugs the scenic outer coastline!
+// COMPLETE 24 NAMED MAIN ROADS DIRECTORY (RD-01 .. RD-24) FOR SIGNAGE & HUD
 // =========================================================================
-export const METRO_TRACK_HEIGHT = 7.4;
+export const NAMED_MAIN_ROADS: {
+  code: string;
+  name: string;
+  cyrillic: string;
+  districtId: string;
+  gantryX: number;
+  gantryZ: number;
+  gantryYaw: number;
+}[] = [
+  { code: 'RD-01', name: 'Prospekt Kalinina', cyrillic: 'ПРОСПЕКТ КАЛИНИНА', districtId: 'D1', gantryX: m2w(-360), gantryZ: m2w(-20), gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-02', name: 'Ulitsa Severnaya', cyrillic: 'УЛИЦА СЕВЕРНАЯ', districtId: 'D1', gantryX: m2w(-420), gantryZ: m2w(-520), gantryYaw: 0 },
+  { code: 'RD-03', name: 'Ulitsa Gagarina', cyrillic: 'УЛИЦА ГАГАРИНА', districtId: 'D1', gantryX: m2w(-270), gantryZ: m2w(-270), gantryYaw: Math.PI * 0.25 },
+  { code: 'RD-04', name: 'Aptechny Alley', cyrillic: 'АПТЕЧНЫЙ ПЕРЕУЛОК', districtId: 'D1', gantryX: m2w(-260), gantryZ: m2w(140), gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-05', name: 'Reliquary Ring Boulevard', cyrillic: 'БУЛЬВАР РЕЛИКВАРИЯ', districtId: 'D2', gantryX: m2w(0), gantryZ: m2w(-115), gantryYaw: 0 },
+  { code: 'RD-06', name: 'Sobornaya Avenue', cyrillic: 'СОБОРНЫЙ ПРОСПЕКТ', districtId: 'D2', gantryX: m2w(310), gantryZ: m2w(0), gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-07', name: 'Nevsky Boulevard', cyrillic: 'НЕВСКИЙ БУЛЬВАР', districtId: 'D2', gantryX: m2w(285), gantryZ: m2w(-285), gantryYaw: -Math.PI * 0.25 },
+  { code: 'RD-08', name: 'Garrison Perimeter Road', cyrillic: 'ГАРНИЗОННОЕ КОЛЬЦО', districtId: 'D3', gantryX: m2w(-355), gantryZ: m2w(355), gantryYaw: -Math.PI * 0.25 },
+  { code: 'RD-09', name: 'Reinstach Causeway', cyrillic: 'ДАМБА РЕЙНШТАХА', districtId: 'D3', gantryX: m2w(-80), gantryZ: m2w(595), gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-10', name: 'SW Mainland Access Bridge', cyrillic: 'ЮГО-ЗАПАДНЫЙ МОСТ', districtId: 'D3', gantryX: m2w(-635), gantryZ: m2w(660), gantryYaw: Math.PI * 0.22 },
+  { code: 'RD-11', name: 'Portovoye Shosse', cyrillic: 'ПОРТОВОЕ ШОССЕ', districtId: 'D4', gantryX: m2w(420), gantryZ: m2w(420), gantryYaw: Math.PI * 0.25 },
+  { code: 'RD-12', name: 'Zavodskaya Alley', cyrillic: 'ЗАВОДСКАЯ АЛЛЕЯ', districtId: 'D4', gantryX: m2w(360), gantryZ: m2w(180), gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-13', name: 'Pereval Mountain Pass', cyrillic: 'ПЕРЕВАЛ СЕКТОР-4', districtId: 'D5', gantryX: 650, gantryZ: -455, gantryYaw: 0.45 },
+  { code: 'RD-14', name: 'Watchtower Ridge Trail', cyrillic: 'ХРЕБЕТ ВЫШЕК', districtId: 'D5', gantryX: 780, gantryZ: -502, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-15', name: 'Gate 12 Reinforced Transit Bridge', cyrillic: 'МОСТ ВОРОТА-12', districtId: 'D5', gantryX: 615, gantryZ: 86, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-16', name: 'Bolotny Plankway', cyrillic: 'БОЛОТНЫЙ НАСТИЛ', districtId: 'D6', gantryX: 1160, gantryZ: -405, gantryYaw: Math.PI * 0.42 },
+  { code: 'RD-17', name: 'Institutskaya Street', cyrillic: 'ИНСТИТУТСКАЯ УЛИЦА', districtId: 'D7', gantryX: 1190, gantryZ: 84, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-18', name: 'Khrushchevka Ring Road', cyrillic: 'КОЛЬЦО ХРУЩЁВОК', districtId: 'D7', gantryX: 1355, gantryZ: -125, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-19', name: 'Energetikov Highway', cyrillic: 'ШОССЕ ЭНЕРГЕТИКОВ', districtId: 'D8', gantryX: 1210, gantryZ: 472, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-20', name: 'Turbine Service Road', cyrillic: 'ТУРБИННАЯ ДОРОГА', districtId: 'D8', gantryX: 1280, gantryZ: 322, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-21', name: 'Spit Contraband Quay', cyrillic: 'КОСА · ПРИЧАЛ', districtId: 'D8', gantryX: 1625, gantryZ: 442, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-22', name: 'Secrecy Beltway Ring-9', cyrillic: 'КОЛЬЦО СЕКРЕТНОСТИ-9', districtId: 'D9', gantryX: 1975, gantryZ: -595, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-23', name: 'Golden Gate-II Luxury Causeway', cyrillic: 'МОСТ ЗОЛОТЫЕ ВОРОТА-II', districtId: 'D10', gantryX: 1685, gantryZ: 260, gantryYaw: Math.PI * 0.5 },
+  { code: 'RD-24', name: 'Elysia Terraced Promenade', cyrillic: 'ПРОМЕНАД ЭЛИЗИИ', districtId: 'D10', gantryX: 2225, gantryZ: 155, gantryYaw: Math.PI * 0.5 },
+];
 
-export const METRO_LOOP_POINTS: Vec2[] = pts([
-  // North Coast (outside Northern Checkpoint & One-Way)
-  [-415, -790],
-  [-210, -830],
-  [0, -835],
-  [185, -850],
-  [380, -765],
-  // NE Coast & Cape (outside Gridlock Zone & Angled Residentials)
-  [610, -745],
-  [765, -600],
-  [810, -370],
-  [805, -135],
-  // East Coast (passing East Coastal Loop & Coastal Battery)
-  [795, 115],
-  [810, 330],
-  [825, 510],
-  // SE Harbor & Industrial Railyard Waterfront
-  [750, 640],
-  [575, 705],
-  [350, 725],
-  [160, 720],
-  // South Coast (outside Prison Reinstach & South Coastal Battery)
-  [-45, 735],
-  [-265, 745],
-  [-485, 700],
-  // SW & West Coast (outside Dark Pine Forests & Commercial Promenade)
-  [-675, 575],
-  [-765, 390],
-  [-820, 175],
-  [-815, -60],
-  [-800, -290],
-  [-725, -525],
-  [-595, -685],
-]);
+// =========================================================================
+// UNDERGROUND-TO-SURFACE GRAND ARCHIPELAGO SUBWAY LOOP (3D ELEVATION!)
+// Elevated viaducts (+6.5m) -> Concrete Portal Ramps -> Lit Underground Tunnels (-9.5m)
+// -> Gate 12 Strait Crossing (+8.5m) -> Islands 2, 3 (-6.0m) & 4 (+6.5m)!
+// =========================================================================
+export const METRO_TRACK_HEIGHT = 6.5;
 
-// 6 Perimeter Metro Stations placed around the island ring (zero building overlaps!)
+export const METRO_LOOP_POINTS_3D: Vec3Pt[] = [
+  // Island 1 North Elevated Viaduct (STN-1 Severny Vokzal)
+  { x: -340, y: 6.5, z: -565 },
+  { x: -15, y: 6.5, z: -600 },   // STN-1
+  { x: 145, y: 5.2, z: -510 },   // Approaching North Portal
+  { x: 120, y: -2.5, z: -345 },  // Concrete Portal Ramp Dive!
+  // Underground Tunnel (-9.5m) beneath D2 Reliquary Core & D3 Bunker Garrison
+  { x: 40, y: -9.5, z: -125 },   // STN-2 Sobornaya Underground
+  { x: -115, y: -9.5, z: 95 },
+  { x: -265, y: -9.5, z: 295 },  // STN-3 Garrison Bunker Terminal
+  { x: -110, y: -9.5, z: 500 },
+  { x: 125, y: -2.0, z: 530 },   // South Exit Portal Ramp!
+  // Island 1 SE Elevated Viaduct (STN-4 Port Kaluga) -> Gate 12 Bridge (+8.5m)
+  { x: 374, y: 6.5, z: 515 },    // STN-4 Port Kaluga Rail Hub
+  { x: 540, y: 6.8, z: 335 },
+  { x: 565, y: 8.5, z: 102 },    // Gate 12 West Approach (alongside road deck!)
+  { x: 740, y: 9.2, z: 102 },    // Gate 12 Mid-Span Strait Crossing!
+  { x: 925, y: 5.8, z: 102 },    // Gate 12 East Descent onto Island 2
+  // Island 2 Surface Stops (STN-5 Zavod-4 & Forensics -> STN-6 Energetikov Quay)
+  { x: 1140, y: 1.5, z: 45 },    // STN-5 Zavod-4 & Forensics Central
+  { x: 1165, y: 1.5, z: 265 },
+  { x: 1360, y: 1.5, z: 415 },   // STN-6 Energetikov & Black Market Quay
+  { x: 1605, y: 4.5, z: 395 },
+  // Strait Viaduct to Island 4 Elysia Grand Station (+6.5m)
+  { x: 1855, y: 11.5, z: 335 },
+  { x: 2160, y: 6.5, z: 310 },   // STN-8 Elysia & Harbor Grand Station
+  { x: 2215, y: 4.5, z: 85 },
+  // Sub-Surface Strait Tunnel (-6.0m) into Island 3 Stargate Peninsula!
+  { x: 2085, y: -3.5, z: -120 },
+  { x: 1920, y: -6.0, z: -340 }, // STN-7 Zona-9 Stargate Terminal
+  { x: 1620, y: -7.5, z: -425 },
+  // Deep Mountain Tunnel (-9.5m) under D5 Sector 4 Mountains back to Island 1!
+  { x: 1180, y: -9.5, z: -480 },
+  { x: 760, y: -9.5, z: -495 },
+  { x: 350, y: -3.0, z: -555 },
+];
+
+export const METRO_LOOP_POINTS: Vec2[] = METRO_LOOP_POINTS_3D.map((p) => ({ x: p.x, z: p.z }));
+
+// 8 Complex Multi-Zone Enterable Train Stations (STN-1 through STN-8, 36m x 24m footprints!)
 export const METRO_STATIONS: MetroStationSpec[] = [
   {
-    id: 'st_north_gate',
-    name: 'Northern Checkpoint',
-    cyrillic: 'СЕВЕРНЫЙ ПОСТ',
-    x: m2w(-10),
-    z: m2w(-835),
-    trackY: METRO_TRACK_HEIGHT,
+    id: 'stn_1_severny',
+    code: 'STN-1',
+    name: 'Severny Vokzal',
+    cyrillic: 'СЕВЕРНЫЙ ВОКЗАЛ',
+    district: 'D1 Kalinin Nightlife',
+    x: -15,
+    z: -600,
+    trackY: 6.5,
+    zoneKind: 'elevated',
+    footprintW: 36,
+    footprintD: 24,
   },
   {
-    id: 'st_ne_cape',
-    name: 'Gridlock · NE Sector 2',
-    cyrillic: 'СЕКТОР-2 СЕВЕР',
-    x: m2w(765),
-    z: m2w(-520),
-    trackY: METRO_TRACK_HEIGHT,
+    id: 'stn_2_sobornaya',
+    code: 'STN-2',
+    name: 'Sobornaya Metro (Underground)',
+    cyrillic: 'СОБОРНАЯ · ПОДЗЕМНАЯ',
+    district: 'D2 Central Reliquary',
+    x: 40,
+    z: -125,
+    trackY: -9.5,
+    zoneKind: 'underground',
+    footprintW: 36,
+    footprintD: 24,
   },
   {
-    id: 'st_east_battery',
-    name: 'East Coast · Sector 2',
-    cyrillic: 'ВОСТОЧНЫЙ БЕРЕГ',
-    x: m2w(800),
-    z: m2w(140),
-    trackY: METRO_TRACK_HEIGHT,
+    id: 'stn_3_garrison',
+    code: 'STN-3',
+    name: 'Garrison Bunker Terminal',
+    cyrillic: 'ГАРНИЗОН · БУНКЕР',
+    district: 'D3 Bunker Garrison',
+    x: -265,
+    z: 295,
+    trackY: -9.5,
+    zoneKind: 'underground',
+    footprintW: 36,
+    footprintD: 24,
   },
   {
-    id: 'st_railyard',
-    name: 'Industrial Railyard · Docks',
-    cyrillic: 'ДЕПО-4 · ДОКИ',
-    x: m2w(520),
-    z: m2w(715),
-    trackY: METRO_TRACK_HEIGHT,
+    id: 'stn_4_port_kaluga',
+    code: 'STN-4',
+    name: 'Port Kaluga Rail Hub',
+    cyrillic: 'ПОРТ КАЛУГА · ДЕПО-4',
+    district: 'D4 Industrial Railyard',
+    x: 374,
+    z: 515,
+    trackY: 6.5,
+    zoneKind: 'elevated',
+    footprintW: 36,
+    footprintD: 24,
   },
   {
-    id: 'st_south_prison',
-    name: 'Reinstach · South Ferry',
-    cyrillic: 'РЕЙНШТАХ · ПАРОМ',
-    x: m2w(-180),
-    z: m2w(742),
-    trackY: METRO_TRACK_HEIGHT,
+    id: 'stn_5_zavod4',
+    code: 'STN-5',
+    name: 'Zavod-4 & Forensics Central',
+    cyrillic: 'ЗАВОД-4 · КРИМИНАЛИСТИКА',
+    district: 'D7 Forensics & Ghettos',
+    x: 1140,
+    z: 45,
+    trackY: 1.5,
+    zoneKind: 'surface',
+    footprintW: 36,
+    footprintD: 24,
   },
   {
-    id: 'st_west_promenade',
-    name: 'West Promenade · Commercial',
-    cyrillic: 'ЗАПАДНЫЙ ПРОСПЕКТ',
-    x: m2w(-802),
-    z: m2w(-230),
-    trackY: METRO_TRACK_HEIGHT,
+    id: 'stn_6_energetikov',
+    code: 'STN-6',
+    name: 'Energetikov & Black Market Quay',
+    cyrillic: 'ЭНЕРГЕТИКОВ · КОСА',
+    district: 'D8 POW Camp & The Spit',
+    x: 1360,
+    z: 415,
+    trackY: 1.5,
+    zoneKind: 'surface',
+    footprintW: 36,
+    footprintD: 24,
+  },
+  {
+    id: 'stn_7_zona9',
+    code: 'STN-7',
+    name: 'Zona-9 Stargate Terminal',
+    cyrillic: 'ЗОНА-9 · СТАРГЕЙТ',
+    district: 'D9 Stargate Peninsula',
+    x: 1920,
+    z: -340,
+    trackY: -6.0,
+    zoneKind: 'subsurface',
+    footprintW: 36,
+    footprintD: 24,
+  },
+  {
+    id: 'stn_8_elysia',
+    code: 'STN-8',
+    name: 'Elysia & Harbor Grand Station',
+    cyrillic: 'ЭЛИЗИЯ · ГАВАНЬ',
+    district: 'D10 Elysia Resort & Port',
+    x: 2160,
+    z: 310,
+    trackY: 6.5,
+    zoneKind: 'elevated',
+    footprintW: 36,
+    footprintD: 24,
   },
 ];
 
@@ -1019,12 +1492,16 @@ export function distToPolyline(
   return Math.sqrt(minD2);
 }
 
-// Strict Metro Track & Station Clearance Check so NO building or tree ever intersects the train!
+// Strict Metro Track & Station Clearance Check so NO building or tree ever intersects surface tracks!
 export function isNearMetroTrack(x: number, z: number, margin: number): boolean {
-  if (distToPolyline(x, z, METRO_LOOP_POINTS, true) < margin) return true;
   for (let i = 0; i < METRO_STATIONS.length; i++) {
     const st = METRO_STATIONS[i];
-    if (Math.hypot(x - st.x, z - st.z) < margin + 16) return true;
+    if (st.zoneKind === 'underground') continue;
+    if (Math.hypot(x - st.x, z - st.z) < margin + 22) return true;
+  }
+  // Only block Island 1 surface buildings near elevated viaduct sections (not underground tunnels!)
+  if (z < -480 || z > 460 || x > 510) {
+    if (distToPolyline(x, z, METRO_LOOP_POINTS, true) < margin) return true;
   }
   return false;
 }
@@ -1111,7 +1588,81 @@ export function isNearAnyRoad(x: number, z: number, extraMargin: number): boolea
   return false;
 }
 
+// Smooth road/bridge vertical elevation profile across all 5 Archipelago regions!
+// Island 1 core stays flush at 0.0 so all existing Novaya Kaluga buildings & traffic stay 100% aligned!
+export function getRoadElevationAt(x: number, z: number): number {
+  // 1. Gate 12 Reinforced Transit Bridge (RD-15): x in [525..945], z near 86 -> smooth arch up to +8.5m!
+  if (x >= 515 && x <= 955 && Math.abs(z - 86) < 28) {
+    const t = Math.max(0, Math.min(1, (x - 515) / 440));
+    const arch = Math.sin(t * Math.PI);
+    return arch * arch * 8.5;
+  }
+
+  // 2. Golden Gate-II Luxury Suspension Causeway (RD-23): x in [1585..1975], z near 260 -> iconic +22m arch!
+  if (x >= 1580 && x <= 1980 && Math.abs(z - 260) < 30) {
+    const t = Math.max(0, Math.min(1, (x - 1580) / 400));
+    const arch = Math.sin(t * Math.PI);
+    return arch * arch * 22.0;
+  }
+
+  // 3. Sector 4 Pereval Mountain Pass & Watchtower Ridge (D5): hills up to +26m & -3.5m pine valley!
+  if (x > 520 && x < 930 && z < -60 && z > -580) {
+    const peak1 = Math.exp(-(((x - 735) * (x - 735)) / 18500 + ((z + 455) * (z + 455)) / 16000)) * 25.5;
+    const peak2 = Math.exp(-(((x - 860) * (x - 860)) / 12000 + ((z + 320) * (z + 320)) / 14500)) * 18.0;
+    const valley = Math.exp(-(((x - 670) * (x - 670)) / 13000 + ((z + 205) * (z + 205)) / 12000)) * -3.5;
+    const edgeFade = Math.max(0, Math.min(1, (x - 520) / 85)) * Math.max(0, Math.min(1, (-60 - z) / 85));
+    return (peak1 + peak2 + valley) * edgeFade;
+  }
+
+  // 4. Island 2 — Evergladian High Marshes (RD-16 undulating +1.5..+5m), Ghetto sunken valley (-2.5m) & hills (+7m)
+  if (x > 880 && x < 1660 && z > -540 && z < 590) {
+    // High Marshes undulating plankway
+    if (z < -170) {
+      const mFade = Math.max(0, Math.min(1, (-170 - z) / 90));
+      return (1.6 + Math.sin(x * 0.014) * Math.cos(z * 0.015) * 1.45 + 1.1) * mFade;
+    }
+    // 1960s Khrushchevka sunken valley around (1335, 35) flanked by terraced hills
+    const vDist2 = (x - 1335) * (x - 1335) + (z - 35) * (z - 35);
+    if (vDist2 < 240 * 240) {
+      const valleyDip = Math.exp(-vDist2 / 14000) * -2.5;
+      const hillRing =
+        Math.exp(-Math.pow(Math.sqrt(vDist2) - 165, 2) / 2800) * 4.2;
+      return valleyDip + hillRing;
+    }
+    return 0.4;
+  }
+
+  // 5. Island 3 — Stargate Peninsula: +14m basalt perimeter ridges circling the sunken -8m Ark crater!
+  if (x > 1630 && z < -40) {
+    const cx = 1955;
+    const cz = -370;
+    const r = Math.hypot(x - cx, z - cz);
+    const crater = Math.exp(-(r * r) / 11500) * -8.0;
+    const ridge = Math.exp(-Math.pow(r - 220, 2) / 8200) * 14.0;
+    const causewayFade = Math.max(0, Math.min(1, (x - 1630) / 95));
+    return (crater + ridge) * causewayFade;
+  }
+
+  // 6. Island 4 — Elysia Terraced Promenade: spiraling +18m luxury resort hillside, descending to flat harbor!
+  if (x > 1920 && z > 30) {
+    const hillDist2 = (x - 2275) * (x - 2275) + (z - 225) * (z - 225);
+    const resortHill = Math.exp(-hillDist2 / 34000) * 17.5;
+    const harborFlat = Math.max(0, Math.min(1, (485 - z) / 110));
+    return resortHill * harborFlat;
+  }
+
+  return 0;
+}
+
 export function getTerrainHeight(x: number, z: number): number {
+  // Always honor elevated bridge decks (Gate 12 & Golden Gate-II) even right over open water!
+  if (x >= 515 && x <= 955 && Math.abs(z - 86) < 16) {
+    return getRoadElevationAt(x, z);
+  }
+  if (x >= 1580 && x <= 1980 && Math.abs(z - 260) < 16) {
+    return getRoadElevationAt(x, z);
+  }
+
   const sd = signedLandDistance(x, z);
   if (sd <= -18) return -3.2;
   if (sd < 12) {
@@ -1119,99 +1670,203 @@ export function getTerrainHeight(x: number, z: number): number {
     const smooth = t * t * (3 - 2 * t);
     return -3.2 + smooth * 3.2;
   }
-  // Keep terrain flat at 0.0 across the entire urban island & generously around all roads so roads NEVER clip!
-  if (isNearAnyRoad(x, z, 30) || isNearMetroTrack(x, z, 24)) return 0;
 
-  const mx = w2m(x);
-  const mz = w2m(z);
-  const isWestForest = mx < -675 && mz > 40 && mz < 520;
-  const isEastForest = mx > 290 && mx < 700 && mz > 65 && mz < 220;
-  const isNECape = mx > 710 && mz < -140;
-  if (isWestForest || isEastForest || isNECape) {
-    const h =
-      (Math.sin(x * 0.018) * Math.cos(z * 0.019) + 1) * 1.35 +
-      Math.sin(x * 0.045 - z * 0.03) * 0.35;
-    return Math.max(0, h);
+  // Keep Island 1 urban roads flat at 0.0 so Novaya Kaluga has zero road clipping!
+  if (x < 520) {
+    if (isNearAnyRoad(x, z, 28) || isNearMetroTrack(x, z, 22)) return 0;
+    const mx = w2m(x);
+    const mz = w2m(z);
+    const isWestForest = mx < -675 && mz > 40 && mz < 520;
+    const isEastForest = mx > 290 && mx < 700 && mz > 65 && mz < 220;
+    const isNECape = mx > 710 && mz < -140;
+    if (isWestForest || isEastForest || isNECape) {
+      const h =
+        (Math.sin(x * 0.018) * Math.cos(z * 0.019) + 1) * 1.35 +
+        Math.sin(x * 0.045 - z * 0.03) * 0.35;
+      return Math.max(0, h);
+    }
+    return 0;
   }
-  return 0;
+
+  // Archipelago Regions (Sector 4, Island 2, Island 3, Island 4, Lighthouse Rock):
+  // Smoothly blend road elevation curves with surrounding sculpted hills (+8..+28m) & valleys (-2.5..-8m)!
+  const roadElev = getRoadElevationAt(x, z);
+  if (isNearAnyRoad(x, z, 14)) return roadElev;
+
+  const coastBlend = Math.max(0, Math.min(1, (sd - 10) / 38));
+  // Sculpted peaks & undulating backcountry terrain outside roads
+  let extraRelief = 0;
+  if (x > 520 && x < 940 && z < -40) {
+    // Sector 4 Snow-Capped Mountains up to +28m!
+    extraRelief =
+      Math.max(0, Math.sin(x * 0.013) * Math.cos(z * 0.014)) * 6.5 +
+      Math.sin(x * 0.031 + z * 0.024) * 1.8;
+  } else if (x > 880 && x < 1680 && z > -540 && z < 590) {
+    // Island 2: Marshes slightly submerged (-1.2m) off plankway; terraced +7m Ghetto hills!
+    if (z < -175) {
+      extraRelief = -1.6 + Math.sin(x * 0.025 + z * 0.022) * 0.65;
+    } else if (z < 210) {
+      extraRelief = (Math.sin(x * 0.016) * Math.cos(z * 0.018) + 0.4) * 2.8;
+    } else {
+      extraRelief = Math.sin(x * 0.015 - z * 0.014) * 1.4;
+    }
+  } else if (x > 1630 && z < -40) {
+    // Island 3 Stargate volcanic basalt ridges
+    extraRelief = Math.sin(x * 0.021) * Math.cos(z * 0.019) * 2.6;
+  } else if (x > 1920 && z > 30) {
+    // Island 4 Elysia Resort hills
+    extraRelief = Math.max(0, Math.sin(x * 0.014 + z * 0.016)) * 2.4;
+  } else if (Math.hypot(x - LIGHTHOUSE_ROCK_CENTER.x, z - LIGHTHOUSE_ROCK_CENTER.z) < 46) {
+    const r = Math.hypot(x - LIGHTHOUSE_ROCK_CENTER.x, z - LIGHTHOUSE_ROCK_CENTER.z);
+    return Math.max(0, (1 - r / 44) * 7.5);
+  }
+
+  return (roadElev + extraRelief) * coastBlend;
+}
+
+export function getRoadNameAt(x: number, z: number): RoadInfo | null {
+  let bestDist = 26;
+  let bestRoad: RoadSegment | null = null;
+  for (let i = 0; i < ROAD_BBOXES.length; i++) {
+    const rb = ROAD_BBOXES[i];
+    if (x < rb.minX - 18 || x > rb.maxX + 18 || z < rb.minZ - 18 || z > rb.maxZ + 18) continue;
+    const d = distToPolyline(x, z, rb.road.points);
+    if (d < rb.halfW + 10 && d < bestDist) {
+      bestDist = d;
+      bestRoad = rb.road;
+    }
+  }
+  if (!bestRoad) return null;
+  return {
+    code: bestRoad.code ?? 'RD-05',
+    name: bestRoad.name ?? 'Reliquary Ring Boulevard',
+    cyrillic: bestRoad.cyrillicName ?? 'БУЛЬВАР РЕЛИКВАРИЯ',
+    districtId: bestRoad.districtId ?? 'D2',
+  };
 }
 
 export function getDistrictAt(x: number, z: number): string {
+  // Archipelago Outer Regions (D5 - D10)
+  if (Math.hypot(x - LIGHTHOUSE_ROCK_CENTER.x, z - LIGHTHOUSE_ROCK_CENTER.z) < 75) {
+    return 'D10 · Solitude Lighthouse · Sea Rock';
+  }
+  if (x >= 1580 && x <= 1980 && Math.abs(z - 260) < 48) {
+    return 'D10 · Golden Gate-II Luxury Causeway';
+  }
+  if (x > 1900 && z > 20) {
+    return z > 460
+      ? 'D10 · Elysia Commercial Freight Harbor'
+      : 'D10 · Elysia Luxury Resort & Promenade';
+  }
+  if (x > 1620 && z <= 20) {
+    return 'D9 · Stargate Peninsula Occupation Zone';
+  }
+  if (x >= 520 && x <= 955 && Math.abs(z - 86) < 45) {
+    return 'D5 · Gate 12 Reinforced Transit Bridge';
+  }
+  if (x > 520 && x < 940 && z < -45) {
+    return 'D5 · Sector 4 Mountains & Dark Pine Woodlands';
+  }
+  if (x >= 875 && x <= 1820) {
+    if (z < -165) return 'D6 · Evergladian High Marshes';
+    if (z <= 215) return 'D7 · Forensics Bureau & 1960s Soviet Ghettos';
+    if (x > 1540) return 'D8 · The Spit Black Market Docks';
+    return 'D8 · POW Labor Camp & Main Electrical Grid';
+  }
+
+  // Island 1 — Novaya Kaluga Districts (D1 - D4)
   const mx = w2m(x);
   const mz = w2m(z);
   const r = Math.hypot(mx, mz);
 
-  if (r < 125) return 'Central Reliquary Roundabout';
-  if (mx < -610 && mz > 590) return 'Tiny Bridge · Mainland Access';
-  if (mx > 670 && mz > -80 && mz < 140) return 'East Coastal Defense Batteries';
-  if (mx > -300 && mx < -80 && mz > 660) return 'South Coastal Defense Batteries';
-  if (mx > -280 && mx < 10 && mz > 260 && mz < 660) return 'Prison Holding Facility (Reinstach)';
-  if (mx < -230 && mx > -660 && mz > 130 && mz < 590) return 'District 3 · Military Bunker Garrison';
-  if (mx < -600 && mz > 20 && mz < 520) return 'Dark Pine Forests · Patrol Sector';
-  if (mx > 180 && mz > 300) return 'District 4 · Industrial Railyard & Docks';
-  if (mx > 180 && mz > 40 && mz <= 300) return 'Dark Pine Forests · Dense Urban St.';
-  if (mx > 10 && mx < 220 && mz > 50 && mz < 230) return 'Transit Hub East';
-  if (mx < -10 && mx > -210 && mz > 50 && mz < 240) return 'Transit Hub South';
-  if (mx > 40 && mx < 230 && mz < -10 && mz > -120) return 'Soviet Monument Plaza';
-  if (mx > 20 && mx < 190 && mz <= -120 && mz > -260) return 'Northern Onion-Dome Cathedral';
-  if (mx < -60 && mx > -230 && mz < -10 && mz > -150) return 'Western Onion-Dome Cathedral';
-  if (mx < -10 && mz < -720) return 'Northern Checkpoint · Shopping Alleys';
-  if (mx >= -10 && mx < 260 && mz < -720) return 'Checkpoint OAT · One-Way';
-  if (mx > 520 && mz < -520) return 'Gridlock Zone · NE Cape';
-  if (mx < 0 && mz <= 20) return 'District 1 · Commercial & Nightlife';
-  if (mx >= 0 && mz <= 40) return 'District 2 · Residential Sectors & Parks';
-  return 'Kronsk Coastal Ring';
+  if (r < 145) return 'D2 · Central Reliquary & Cathedral Core';
+  if (mx < -610 && mz > 590) return 'D3 · SW Mainland Access Bridge';
+  if (mx > -280 && mx < 10 && mz > 260 && mz < 660) return 'D3 · Reinstach Prison & Bunker Garrison';
+  if (mx < -230 && mx > -660 && mz > 130 && mz < 590) return 'D3 · Bunker Garrison & Safehouse';
+  if (mx < -600 && mz > 20 && mz < 520) return 'D5 · Sector 4 Dark Pine Woodlands';
+  if (mx > 180 && mz > 240) return 'D4 · Industrial Railyard & Shipping Docks';
+  if (mx < 0 && mz <= 120) return 'D1 · Kalinin Commercial & Nightlife';
+  if (mx >= 0 && mz <= 240) return 'D2 · Reliquary Core & Residential Sectors';
+  return 'D4 · Novaya Kaluga Coastal Ring';
 }
 
 export const LANDMARKS: LandmarkPoint[] = [
   {
     id: 'roundabout',
-    label: 'Central Reliquary',
+    label: 'D2 · Central Reliquary',
     x: m2w(0),
     z: m2w(96),
     spawnHeading: Math.PI * 0.5,
   },
   {
     id: 'district1',
-    label: 'District 1 · Commercial',
+    label: 'D1 · Kalinin Nightlife',
     x: m2w(-320),
     z: m2w(-370),
     spawnHeading: 0,
   },
   {
     id: 'district2',
-    label: 'District 2 · Residential',
+    label: 'D2 · Sobornaya Core',
     x: m2w(335),
     z: m2w(-510),
     spawnHeading: Math.PI,
   },
   {
     id: 'bunker',
-    label: 'District 3 · Military Bunker',
+    label: 'D3 · Bunker Garrison',
     x: m2w(-430),
     z: m2w(480),
     spawnHeading: -Math.PI * 0.25,
   },
   {
-    id: 'prison',
-    label: 'Prison (Reinstach)',
-    x: m2w(0),
-    z: m2w(470),
-    spawnHeading: 0,
-  },
-  {
     id: 'railyard',
-    label: 'District 4 · Railyard & Docks',
+    label: 'D4 · Port Kaluga Docks',
     x: m2w(475),
     z: m2w(290),
     spawnHeading: Math.PI * 0.5,
   },
   {
-    id: 'bridge',
-    label: 'Tiny Bridge · Mainland',
-    x: m2w(-635),
-    z: m2w(650),
-    spawnHeading: -Math.PI * 0.75,
+    id: 'sector4_pass',
+    label: 'D5 · Sector 4 Mountain Pass',
+    x: 650,
+    z: -455,
+    spawnHeading: -Math.PI * 0.35,
+  },
+  {
+    id: 'gate12_bridge',
+    label: 'RD-15 · Gate 12 Bridge',
+    x: 565,
+    z: 86,
+    spawnHeading: -Math.PI * 0.5,
+  },
+  {
+    id: 'island2_ghettos',
+    label: 'D7 · Forensics & 1960s Ghettos',
+    x: 1135,
+    z: 86,
+    spawnHeading: -Math.PI * 0.5,
+  },
+  {
+    id: 'island2_grid',
+    label: 'D8 · POW Camp & Electrical Grid',
+    x: 1285,
+    z: 485,
+    spawnHeading: -Math.PI * 0.5,
+  },
+  {
+    id: 'island3_stargate',
+    label: 'D9 · Stargate Peninsula',
+    x: 1765,
+    z: -495,
+    spawnHeading: -Math.PI * 0.4,
+  },
+  {
+    id: 'island4_elysia',
+    label: 'D10 · Golden Gate-II & Elysia',
+    x: 1625,
+    z: 260,
+    spawnHeading: -Math.PI * 0.5,
   },
 ];
 

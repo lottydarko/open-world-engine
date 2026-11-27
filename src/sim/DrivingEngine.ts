@@ -8,6 +8,8 @@ import { createTextureLibrary, TextureLibrary } from './textures';
 import {
   CollisionWorld,
   getDistrictAt,
+  getRoadElevationAt,
+  getRoadNameAt,
   getSurfaceAt,
   getTerrainHeight,
   LANDMARKS,
@@ -25,6 +27,11 @@ import { createTireTrailSystem, TireTrailHandles } from './tireTrails';
 import { buildPedestrianSystem, PedestrianSystemHandles } from './pedestrianSystem';
 import { buildInfrastructureSystem, InfrastructureHandles } from './infrastructureSystem';
 import { DrivingAudioEngine } from './audio';
+import {
+  ArchipelagoCallbacks,
+  InteriorRegistry,
+  WorldInteractable,
+} from './interiors/interiorRegistry';
 
 export type CameraPreset = 'chase' | 'close' | 'hood';
 
@@ -35,7 +42,11 @@ export interface TelemetrySnapshot {
   health: number;
   surface: SurfaceType;
   district: string;
+  roadLabel: string;
   metroHint: string;
+  interactPrompt: string;
+  actionToast: string;
+  gridPowerOnline: boolean;
   timeOfDay: number; // 0..24
   headlights: HeadlightMode;
   cameraPreset: CameraPreset;
@@ -295,6 +306,11 @@ export class DrivingEngine {
 
   private textures: TextureLibrary;
   private collisionWorld: CollisionWorld;
+  private interiorRegistry: InteriorRegistry;
+  private nearestInteractable: WorldInteractable | null = null;
+  private actionToast = '';
+  private actionToastTimer = 0;
+  private gridPowerOnline = true;
   private city: CityHandles;
   private infrastructure: InfrastructureHandles;
   private metro: MetroSystemHandles;
@@ -355,6 +371,16 @@ export class DrivingEngine {
   private prevCamForward = new THREE.Vector3(0, 0, -1);
   private blurVecSmooth = new THREE.Vector2(0, 0);
   private blurStrengthSmooth = 0;
+
+  // Dynamic lifelike driving camera motion state (G-force inertia, horizon bank, suspension spring & impact shake)
+  private camPrevForwardSpeed = 0;
+  private camPrevVy = 0;
+  private camAccelSmooth = 0;
+  private camLatGSmooth = 0;
+  private camRollSmooth = 0;
+  private camShakeEnergy = 0;
+  private camSpringY = 0;
+  private camSpringYVel = 0;
 
   // Loop & lifecycle handles
   private frameId = 0;
@@ -437,17 +463,54 @@ export class DrivingEngine {
       this.motionPass = motionPass;
     }
 
-    // 5. Build Procedural PBR Textures, City, Infrastructure (Traffic Lights/Signs), Metro, Traffic, Trails, PS2 Pedestrians & Hero Car
+    // 5. Build Procedural PBR Textures, InteriorRegistry, City (+5-Region Archipelago), Infrastructure, Metro (8 Complex Stations), Traffic, Trails, Pedestrians & Hero Car
     this.textures = createTextureLibrary(this.renderer);
     this.collisionWorld = new CollisionWorld();
+    this.interiorRegistry = new InteriorRegistry();
 
-    this.city = buildCityWorld(this.textures, this.collisionWorld);
+    const archipelagoCallbacks: ArchipelagoCallbacks = {
+      toggleGridPower: () => {
+        this.gridPowerOnline = !this.gridPowerOnline;
+        this.city?.setPowerGridEnabled(this.gridPowerOnline);
+        this.infrastructure?.setPowerGridEnabled(this.gridPowerOnline);
+        return this.gridPowerOnline;
+      },
+      isGridPowerOnline: () => this.gridPowerOnline,
+      teleportPlayer: (x: number, y: number, z: number, yaw?: number) => {
+        this.trainMode = false;
+        this.metro?.setRiderMode(false, x, z);
+        this.walkMode = true;
+        this.walkPos.set(x, y, z);
+        this.walkVy = 0;
+        if (typeof yaw === 'number') this.walkYaw = yaw;
+        this.camOrbitYaw = 0;
+        this.camOrbitPitch = 0;
+      },
+      drinkCoffee: (stationName: string) => {
+        if (this.physics) {
+          this.physics.state.health = Math.min(100, this.physics.state.health + 25);
+        }
+        return `Hot Espresso served at ${stationName} КАФЕ — Warmth & vigor restored!`;
+      },
+    };
+
+    this.city = buildCityWorld(
+      this.textures,
+      this.collisionWorld,
+      this.interiorRegistry,
+      archipelagoCallbacks
+    );
     this.scene.add(this.city.root);
 
     this.infrastructure = buildInfrastructureSystem(this.collisionWorld);
     this.scene.add(this.infrastructure.root);
 
-    this.metro = buildMetroSystem(this.textures, this.collisionWorld);
+    this.metro = buildMetroSystem(
+      this.textures,
+      this.collisionWorld,
+      this.interiorRegistry,
+      archipelagoCallbacks
+    );
     this.scene.add(this.metro.root);
 
     this.traffic = buildTrafficSystem(this.textures, this.collisionWorld);
@@ -614,8 +677,17 @@ export class DrivingEngine {
       if (this.trainMode) {
         this.trainSitToggleQueued = true;
       } else if (this.walkMode) {
-        if (this.walkNearCar) this.enterCar();
-        else if (this.walkNearOpenTrainDoor) this.toggleTrainMode();
+        if (this.nearestInteractable) {
+          const msg = this.nearestInteractable.onInteract();
+          if (msg) {
+            this.actionToast = msg;
+            this.actionToastTimer = 5.5;
+          }
+        } else if (this.walkNearCar) {
+          this.enterCar();
+        } else if (this.walkNearOpenTrainDoor) {
+          this.toggleTrainMode();
+        }
       }
     } else if (code === 'Space' && this.walkMode) {
       this.walkJumpQueued = true;
@@ -1046,17 +1118,28 @@ export class DrivingEngine {
       this.walkNearOpenTrainDoor = stWalk.nearOpenTrainDoor && this.walkReboardCooldown <= 0;
 
       let groundY = 0.11;
-      if (stWalk.onStation) {
+      const inArkVault =
+        this.walkPos.y < -15.0 &&
+        Math.abs(this.walkPos.x - 1865) < 13.4 &&
+        Math.abs(this.walkPos.z + 475) < 13.4;
+
+      if (inArkVault) {
+        groundY = -22.0;
+        this.walkPos.x = THREE.MathUtils.clamp(this.walkPos.x, 1852.2, 1877.8);
+        this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, -487.8, -462.2);
+      } else if (stWalk.onStation) {
         groundY = stWalk.floorY;
       } else {
         const surf = getSurfaceAt(this.walkPos.x, this.walkPos.z);
         const isRoad = surf === 'asphalt' || surf === 'puddle';
-        groundY = isRoad ? 0.11 : Math.max(0.05, getTerrainHeight(this.walkPos.x, this.walkPos.z) + 0.02);
+        groundY = isRoad
+          ? getRoadElevationAt(this.walkPos.x, this.walkPos.z) + 0.11
+          : Math.max(-8.2, getTerrainHeight(this.walkPos.x, this.walkPos.z) + 0.04);
         const ledge = this.collisionWorld.sampleLedgeHeight(this.walkPos.x, this.walkPos.z);
-        if (ledge.height > 0) groundY = Math.max(groundY, 0.11 + ledge.height);
+        if (ledge.height > 0) groundY = Math.max(groundY, groundY + ledge.height);
 
-        // Solid building / pillar collisions when walking at street level
-        if (this.walkPos.y < 3.0) {
+        // Solid building / pillar collisions when walking at street/island level
+        if (this.walkPos.y < groundY + 3.0) {
           const hitCol = this.collisionWorld.resolveCircle(this.walkPos.x, this.walkPos.z, 0.45);
           if (hitCol.hit) {
             this.walkPos.x = hitCol.x;
@@ -1135,22 +1218,91 @@ export class DrivingEngine {
       this.camera.lookAt(this._desiredLook);
       this._focusVec.copy(this.walkPos);
     } else {
+      const speedAbs = Math.abs(s.forwardSpeed);
       const speedRatio = Math.min(1, s.speedKmh / 270);
+
+      // Compute smooth driving inertial cues (throttle surge, brake dive, cornering G-force & impact shock!)
+      const rawAccel = THREE.MathUtils.clamp(
+        (s.forwardSpeed - this.camPrevForwardSpeed) / Math.max(0.008, dt),
+        -28,
+        28
+      );
+      const vyDelta = s.vy - this.camPrevVy;
+      this.camPrevForwardSpeed = s.forwardSpeed;
+      this.camPrevVy = s.vy;
+
+      // Trigger decaying camera jolt on hard collisions, curb jumps, or heavy suspension landings
+      if (Math.abs(rawAccel) > 16.5) {
+        this.camShakeEnergy = Math.min(1.0, this.camShakeEnergy + (Math.abs(rawAccel) - 15.5) * 0.042);
+      }
+      if (vyDelta > 2.3) {
+        this.camShakeEnergy = Math.min(1.0, this.camShakeEnergy + (vyDelta - 2.0) * 0.095);
+      }
+      this.camShakeEnergy *= Math.exp(-5.4 * dt);
+
+      const rawLatG = THREE.MathUtils.clamp(s.yawRate * Math.min(34, speedAbs), -26, 26);
+      this.camAccelSmooth = THREE.MathUtils.damp(this.camAccelSmooth, rawAccel, 5.2, dt);
+      this.camLatGSmooth = THREE.MathUtils.damp(this.camLatGSmooth, rawLatG, 6.2, dt);
+
+      // Spring-damped vertical road-undulation & suspension heave tracking (weighty cinematic camera float)
+      const targetSpringY = s.heave * 1.15 - Math.max(-0.24, Math.min(0.24, s.vy * 0.028));
+      this.camSpringYVel += ((targetSpringY - this.camSpringY) * 34.0 - this.camSpringYVel * 6.8) * dt;
+      this.camSpringY = THREE.MathUtils.clamp(this.camSpringY + this.camSpringYVel * dt, -0.34, 0.34);
+
+      // Subtle cinematic horizon Dutch-roll banking into turns + subtle road-drift sway
+      const targetBank = THREE.MathUtils.clamp(
+        -this.camLatGSmooth * 0.00145 + s.roll * 0.24 + Math.sin(this.elapsed * 0.95) * 0.0032 * (0.35 + speedRatio),
+        -0.052,
+        0.052
+      );
+      this.camRollSmooth = THREE.MathUtils.damp(this.camRollSmooth, targetBank, 5.8, dt);
+
+      // Organic multi-harmonic handheld/gyro road feel & surface cadence (smooth idle breath -> lively highway cadence!)
+      const surfaceRough = s.surface === 'grass' ? 2.15 : s.surface === 'puddle' ? 1.25 : 1.0;
+      const moveFactor = Math.min(1, speedAbs / 12);
+      const t = this.elapsed;
+      const gyroX =
+        (Math.sin(t * 1.15) * 0.036 + Math.sin(t * 2.45 + 1.1) * 0.018) * (0.35 + moveFactor * 0.85);
+      const gyroY =
+        (Math.sin(t * 1.65 + 0.5) * 0.026 + Math.cos(t * 3.1) * 0.012) * (0.35 + moveFactor * 0.85);
+      const roadCadenceY =
+        (Math.sin(t * (11.5 + speedRatio * 14.0)) * 0.012 +
+          Math.sin(t * (19.0 + speedRatio * 18.0) + 1.7) * 0.006) *
+        moveFactor *
+        surfaceRough;
+      const shakeX =
+        (Math.sin(t * 47.0) * 0.65 + Math.cos(t * 73.0) * 0.35) * this.camShakeEnergy * 0.16;
+      const shakeY =
+        (Math.cos(t * 53.0) * 0.65 + Math.sin(t * 81.0) * 0.35) * this.camShakeEnergy * 0.13;
+
+      const accelFovBoost = THREE.MathUtils.clamp(this.camAccelSmooth * 0.28, -2.4, 4.6);
       const targetFov =
         this.cameraPreset === 'hood'
-          ? 64 + speedRatio * 10
-          : 56 + speedRatio * 14;
+          ? 64 + speedRatio * 10 + accelFovBoost * 0.75
+          : 56 + speedRatio * 14 + accelFovBoost;
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.5, dt);
         this.camera.updateProjectionMatrix();
       }
 
       if (this.cameraPreset === 'hood') {
         const fwdX = -Math.sin(s.heading);
         const fwdZ = -Math.cos(s.heading);
-        this.camPos.set(s.x + fwdX * 0.45, s.y + 1.54 + s.heave, s.z + fwdZ * 0.45);
-        const lookYaw = s.heading + this.camOrbitYaw;
-        const lookPitch = THREE.MathUtils.clamp(this.camOrbitPitch - 0.18, -0.45, 0.55);
+        const rightX = Math.cos(s.heading);
+        const rightZ = -Math.sin(s.heading);
+        const headLeanLat = THREE.MathUtils.clamp(-this.camLatGSmooth * 0.0055, -0.09, 0.09);
+        const headLeanFwd = THREE.MathUtils.clamp(-this.camAccelSmooth * 0.0052, -0.08, 0.08);
+        this.camPos.set(
+          s.x + fwdX * (0.45 + headLeanFwd) + rightX * (headLeanLat + shakeX * 0.35),
+          s.y + 1.54 + s.heave + this.camSpringY * 0.28 + roadCadenceY * 0.85 + shakeY * 0.35,
+          s.z + fwdZ * (0.45 + headLeanFwd) + rightZ * (headLeanLat + shakeX * 0.35)
+        );
+        const lookYaw = s.heading + this.camOrbitYaw - s.yawRate * 0.055;
+        const lookPitch = THREE.MathUtils.clamp(
+          this.camOrbitPitch - 0.18 + s.pitch * 0.45 - this.camAccelSmooth * 0.0022,
+          -0.45,
+          0.55
+        );
         this._desiredLook.set(
           this.camPos.x - Math.sin(lookYaw) * Math.cos(lookPitch) * 20,
           this.camPos.y - Math.sin(lookPitch) * 14,
@@ -1158,38 +1310,56 @@ export class DrivingEngine {
         );
         this.camera.position.copy(this.camPos);
         this.camera.lookAt(this._desiredLook);
+        this.camera.rotateZ(this.camRollSmooth * 0.85);
       } else {
-        const dist = this.cameraPreset === 'close' ? 5.5 : 7.4;
-        const driftSwing = -s.yawRate * 0.11;
+        const baseDist = this.cameraPreset === 'close' ? 5.5 : 7.4;
+        // Pull back smoothly on hard throttle surge, ease in slightly under heavy braking!
+        const accelPull = THREE.MathUtils.clamp(this.camAccelSmooth * 0.068, -0.46, 0.88);
+        const dist = baseDist + accelPull + speedRatio * 0.48;
+        // Dynamic cornering swing lets you feel weight transfer & see the car's sweeping tail during drifts!
+        const driftSwing =
+          -s.yawRate * 0.165 -
+          this.camLatGSmooth * 0.0052 +
+          Math.sin(t * 0.85) * 0.011 * (0.25 + moveFactor * 0.75);
         const orbitYaw = s.heading + this.camOrbitYaw + driftSwing;
-        const pitch = this.camOrbitPitch;
+        const pitch = this.camOrbitPitch + Math.max(-0.025, Math.min(0.032, -this.camAccelSmooth * 0.0014));
 
         const horizDist = Math.cos(pitch) * dist;
-        const vertHeight = Math.sin(pitch) * dist + 1.12;
+        const vertHeight = Math.sin(pitch) * dist + 1.12 + this.camSpringY * 0.55 + gyroY + roadCadenceY;
+
+        const rightX = Math.cos(orbitYaw);
+        const rightZ = -Math.sin(orbitYaw);
+        const latOffset = gyroX + shakeX;
 
         this._desiredCamPos.set(
-          s.x + Math.sin(orbitYaw) * horizDist,
-          Math.max(s.y + 0.68, s.y + vertHeight),
-          s.z + Math.cos(orbitYaw) * horizDist
+          s.x + Math.sin(orbitYaw) * horizDist + rightX * latOffset,
+          Math.max(s.y + 0.68, s.y + vertHeight + shakeY),
+          s.z + Math.cos(orbitYaw) * horizDist + rightZ * latOffset
         );
 
-        const camLambda = 14.5;
-        this.camPos.x = THREE.MathUtils.damp(this.camPos.x, this._desiredCamPos.x, camLambda, dt);
-        this.camPos.y = THREE.MathUtils.damp(this.camPos.y, this._desiredCamPos.y, camLambda, dt);
-        this.camPos.z = THREE.MathUtils.damp(this.camPos.z, this._desiredCamPos.z, camLambda, dt);
+        // Weighty spring-lag follow (slightly looser laterally/longitudinally so acceleration & turns feel alive!)
+        const camLambdaXZ = 10.2 + speedRatio * 2.8;
+        const camLambdaY = 9.4;
+        this.camPos.x = THREE.MathUtils.damp(this.camPos.x, this._desiredCamPos.x, camLambdaXZ, dt);
+        this.camPos.y = THREE.MathUtils.damp(this.camPos.y, this._desiredCamPos.y, camLambdaY, dt);
+        this.camPos.z = THREE.MathUtils.damp(this.camPos.z, this._desiredCamPos.z, camLambdaXZ, dt);
 
-        const vib = Math.sin(this.elapsed * 24) * 0.01 * speedRatio;
+        // Look slightly into the corner apex + track vehicle pitch/heave naturally!
+        const carRightX = Math.cos(s.heading);
+        const carRightZ = -Math.sin(s.heading);
+        const apexLead = THREE.MathUtils.clamp(-s.yawRate * 0.68, -0.95, 0.95);
         this._desiredLook.set(
-          s.x - Math.sin(s.heading) * 1.6,
-          s.y + 1.15 + vib,
-          s.z - Math.cos(s.heading) * 1.6
+          s.x - Math.sin(s.heading) * (1.75 + speedRatio * 1.15) + carRightX * apexLead + shakeX * 0.32,
+          s.y + 1.15 + s.heave * 0.45 + roadCadenceY * 0.65 + shakeY * 0.35,
+          s.z - Math.cos(s.heading) * (1.75 + speedRatio * 1.15) + carRightZ * apexLead + shakeX * 0.32
         );
-        this.camLookAt.x = THREE.MathUtils.damp(this.camLookAt.x, this._desiredLook.x, 16, dt);
-        this.camLookAt.y = THREE.MathUtils.damp(this.camLookAt.y, this._desiredLook.y, 16, dt);
-        this.camLookAt.z = THREE.MathUtils.damp(this.camLookAt.z, this._desiredLook.z, 16, dt);
+        this.camLookAt.x = THREE.MathUtils.damp(this.camLookAt.x, this._desiredLook.x, 12.8, dt);
+        this.camLookAt.y = THREE.MathUtils.damp(this.camLookAt.y, this._desiredLook.y, 12.2, dt);
+        this.camLookAt.z = THREE.MathUtils.damp(this.camLookAt.z, this._desiredLook.z, 12.8, dt);
 
         this.camera.position.copy(this.camPos);
         this.camera.lookAt(this.camLookAt);
+        this.camera.rotateZ(this.camRollSmooth);
       }
       this._focusVec.set(s.x, s.y, s.z);
     }
@@ -1293,6 +1463,30 @@ export class DrivingEngine {
       this.prevCamForward.copy(this._curCamFwd);
     }
 
+    // 9B. Update 45m Interior Prop Distance Culling & Nearest [E] Interactable!
+    const cullX = this.trainMode
+      ? trainState.worldPos.x
+      : this.walkMode
+      ? this.walkPos.x
+      : s.x;
+    const cullZ = this.trainMode
+      ? trainState.worldPos.z
+      : this.walkMode
+      ? this.walkPos.z
+      : s.z;
+    this.interiorRegistry.updateCulling(cullX, cullZ);
+    this.nearestInteractable = this.walkMode
+      ? this.interiorRegistry.findNearestInteractable(
+          this.walkPos.x,
+          this.walkPos.y + 1.0,
+          this.walkPos.z
+        )
+      : null;
+    if (this.actionToastTimer > 0) {
+      this.actionToastTimer = Math.max(0, this.actionToastTimer - dt);
+      if (this.actionToastTimer <= 0) this.actionToast = '';
+    }
+
     // 10. Render Frame
     if (this.composer && !this.isSoftwareGl) {
       this.composer.render();
@@ -1303,27 +1497,23 @@ export class DrivingEngine {
     // 11. Emit Throttled Telemetry to Minimal React HUD
     if (now - this.lastTelemetryEmit > 82) {
       this.lastTelemetryEmit = now;
-      const activeX = this.trainMode
-        ? trainState.worldPos.x
-        : this.walkMode
-        ? this.walkPos.x
-        : s.x;
-      const activeZ = this.trainMode
-        ? trainState.worldPos.z
-        : this.walkMode
-        ? this.walkPos.z
-        : s.z;
+      const activeX = cullX;
+      const activeZ = cullZ;
       const activeHeading = this.trainMode
         ? Math.atan2(-trainState.forwardDir.x, -trainState.forwardDir.z)
         : this.walkMode
         ? Math.atan2(-Math.sin(this.walkYaw + this.camOrbitYaw), -Math.cos(this.walkYaw + this.camOrbitYaw))
         : s.heading;
 
+      const roadInfo = getRoadNameAt(activeX, activeZ);
+      const roadLabel = roadInfo ? `${roadInfo.code} · ${roadInfo.name}` : '';
+
       let walkPrompt = '';
       if (this.walkMode) {
-        if (this.walkNearCar) walkPrompt = 'Near Car · Press E or G to Drive';
+        if (this.nearestInteractable) walkPrompt = this.nearestInteractable.prompt;
+        else if (this.walkNearCar) walkPrompt = 'Near Car · Press E or G to Drive';
         else if (this.walkNearOpenTrainDoor) walkPrompt = 'Train Boarding · Press E or T to Board';
-        else if (this.walkOnStationShelter) walkPrompt = `${this.walkStationName || 'Metro Station'} · Walk Down Ramp to Street`;
+        else if (this.walkOnStationShelter) walkPrompt = `${this.walkStationName || 'Metro Station'} · Explore КАФЕ & Waiting Hall`;
         else walkPrompt = 'On Foot · Rainy Street';
       }
 
@@ -1335,9 +1525,13 @@ export class DrivingEngine {
         surface: s.surface,
         district:
           this.walkMode && this.walkStationName
-            ? `${this.walkStationName} Station`
+            ? `${this.walkStationName}`
             : getDistrictAt(activeX, activeZ),
+        roadLabel,
         metroHint: this.metro.getNearestTrainStatus(activeX, activeZ),
+        interactPrompt: this.nearestInteractable?.prompt ?? '',
+        actionToast: this.actionToast,
+        gridPowerOnline: this.gridPowerOnline,
         timeOfDay: this.timeOfDay,
         headlights: this.headlights,
         cameraPreset: this.cameraPreset,

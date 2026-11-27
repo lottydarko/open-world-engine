@@ -421,53 +421,57 @@ export function buildPedestrianSystem(
 
   const clothMat = new THREE.MeshStandardMaterial({
     map: textures.pedClothingMap,
+    roughnessMap: textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: 0.024,
-    roughness: 0.76,
-    metalness: 0.04,
+    bumpScale: 0.032,
+    roughness: 0.9,
+    metalness: 0.02,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(clothMat, outdoorWindUniform, 'cloth-wind-inst-v2');
+  applyClothWindShader(clothMat, outdoorWindUniform, 'cloth-wind-inst-v3');
 
   const coatSkirtMat = new THREE.MeshStandardMaterial({
     map: textures.pedClothingMap,
+    roughnessMap: textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: 0.026,
-    roughness: 0.78,
-    metalness: 0.04,
+    bumpScale: 0.036,
+    roughness: 0.92,
+    metalness: 0.02,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(coatSkirtMat, outdoorWindUniform, 'cloth-wind-inst-v2');
+  applyClothWindShader(coatSkirtMat, outdoorWindUniform, 'cloth-wind-inst-v3');
 
   const pantsMat = new THREE.MeshStandardMaterial({
     map: textures.pedClothingMap,
+    roughnessMap: textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: 0.022,
-    roughness: 0.84,
-    metalness: 0.03,
+    bumpScale: 0.028,
+    roughness: 0.94,
+    metalness: 0.02,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(pantsMat, outdoorWindUniform, 'cloth-wind-inst-v2');
+  applyClothWindShader(pantsMat, outdoorWindUniform, 'cloth-wind-inst-v3');
 
   const scarfMat = new THREE.MeshStandardMaterial({
     map: textures.pedClothingMap,
+    roughnessMap: textures.pedClothingRoughness,
     bumpMap: textures.pedClothingBump,
-    bumpScale: 0.028,
-    roughness: 0.9,
+    bumpScale: 0.038,
+    roughness: 0.96,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(scarfMat, outdoorWindUniform, 'cloth-wind-inst-v2');
+  applyClothWindShader(scarfMat, outdoorWindUniform, 'cloth-wind-inst-v3');
 
   const hairMat = new THREE.MeshStandardMaterial({
     map: textures.pedHairMap,
     bumpMap: textures.pedHairBump,
-    bumpScale: 0.015,
-    roughness: 0.44,
+    bumpScale: 0.017,
+    roughness: 0.42,
     metalness: 0.06,
     side: THREE.DoubleSide,
   });
-  applyClothWindShader(hairMat, outdoorWindUniform, 'cloth-wind-inst-v2');
+  applyClothWindShader(hairMat, outdoorWindUniform, 'cloth-wind-inst-v3');
 
   const bootMat = new THREE.MeshStandardMaterial({
     roughness: 0.46,

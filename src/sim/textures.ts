@@ -38,7 +38,9 @@ export interface TextureLibrary {
   puddleMap: THREE.CanvasTexture;
   pedClothingMap: THREE.CanvasTexture;
   pedClothingBump: THREE.CanvasTexture;
+  pedClothingRoughness: THREE.CanvasTexture;
   pedFaceMap: THREE.CanvasTexture;
+  pedFaceSkinMap: THREE.CanvasTexture;
   pedFaceBump: THREE.CanvasTexture;
   pedHairMap: THREE.CanvasTexture;
   pedHairBump: THREE.CanvasTexture;
@@ -1227,57 +1229,85 @@ function buildUtilitySprites(anisotropy: number) {
   ctxPud.fillRect(72, 56, 112, 144);
 
   // =========================================================================
-  // LIFELIKE 512x512 WOVEN CLOTHING FABRIC ALBEDO + DRAPED FOLD BUMP MAP
-  // Diagonal wool/twill micro-weave + organic tension creases + stitched seams!
+  // PURE FLOWING FABRIC 1024x1024 WOVEN WOOL/TWILL ALBEDO + BUMP + ROUGHNESS
+  // Crisp diagonal twill weave, heather yarn slubs, deep organic cloth folds & tailoring!
   // =========================================================================
-  const [cCloth, ctxCl] = makeCanvas(512, 512);
-  const [cClothB, ctxClB] = makeCanvas(512, 512);
+  const [cCloth, ctxCl] = makeCanvas(1024, 1024);
+  const [cClothB, ctxClB] = makeCanvas(1024, 1024);
+  const [cClothR, ctxClR] = makeCanvas(1024, 1024);
   const clRng = mulberry32(41209);
 
-  const clGrad = ctxCl.createLinearGradient(0, 0, 0, 512);
-  clGrad.addColorStop(0.0, '#f5f6f8');
-  clGrad.addColorStop(0.32, '#eaedf1');
-  clGrad.addColorStop(0.74, '#d3d7df');
-  clGrad.addColorStop(1.0, '#b5bbc5');
+  const clGrad = ctxCl.createLinearGradient(0, 0, 0, 1024);
+  clGrad.addColorStop(0.0, '#f4f5f8');
+  clGrad.addColorStop(0.28, '#eaedf2');
+  clGrad.addColorStop(0.68, '#d4d8e0');
+  clGrad.addColorStop(1.0, '#b8bec8');
   ctxCl.fillStyle = clGrad;
-  ctxCl.fillRect(0, 0, 512, 512);
+  ctxCl.fillRect(0, 0, 1024, 1024);
 
   ctxClB.fillStyle = '#808080';
-  ctxClB.fillRect(0, 0, 512, 512);
+  ctxClB.fillRect(0, 0, 1024, 1024);
 
-  // Fine woven wool/twill warp & weft micro-threads (both albedo & bump!)
-  for (let y = 0; y < 512; y += 2) {
-    ctxCl.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(18,22,30,0.055)';
-    ctxCl.fillRect(0, y, 512, 1);
-    ctxClB.fillStyle = y % 4 === 0 ? 'rgba(155,155,155,0.28)' : 'rgba(102,102,102,0.28)';
-    ctxClB.fillRect(0, y, 512, 1);
+  // Soft matte cloth base roughness (~0.84 -> #d6d6d6) with subtle woven luster variations
+  ctxClR.fillStyle = '#d4d4d4';
+  ctxClR.fillRect(0, 0, 1024, 1024);
+
+  // Fine high-density woven warp & weft yarn micro-threads
+  for (let y = 0; y < 1024; y += 2) {
+    const hi = y % 4 === 0;
+    ctxCl.fillStyle = hi ? 'rgba(255,255,255,0.065)' : 'rgba(16,20,28,0.07)';
+    ctxCl.fillRect(0, y, 1024, 1);
+    ctxClB.fillStyle = hi ? 'rgba(168,168,168,0.34)' : 'rgba(92,92,92,0.34)';
+    ctxClB.fillRect(0, y, 1024, 1);
   }
-  for (let x = 0; x < 512; x += 3) {
-    ctxCl.fillStyle = x % 6 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(18,22,30,0.038)';
-    ctxCl.fillRect(x, 0, 1, 512);
-    ctxClB.fillStyle = x % 6 === 0 ? 'rgba(148,148,148,0.22)' : 'rgba(108,108,108,0.22)';
-    ctxClB.fillRect(x, 0, 1, 512);
+  for (let x = 0; x < 1024; x += 2) {
+    const hi = x % 4 === 0;
+    ctxCl.fillStyle = hi ? 'rgba(255,255,255,0.045)' : 'rgba(16,20,28,0.05)';
+    ctxCl.fillRect(x, 0, 1, 1024);
+    ctxClB.fillStyle = hi ? 'rgba(156,156,156,0.26)' : 'rgba(100,100,100,0.26)';
+    ctxClB.fillRect(x, 0, 1, 1024);
   }
-  // Diagonal twill weave cross-hatch micro-texture
-  ctxClB.strokeStyle = 'rgba(168,168,168,0.14)';
-  ctxClB.lineWidth = 1;
-  for (let d = -512; d < 512; d += 8) {
+  // Crisp diagonal wool/gabardine twill weave ribs (albedo + bump + subtle micro-sheen roughness!)
+  ctxCl.strokeStyle = 'rgba(255,255,255,0.032)';
+  ctxCl.lineWidth = 1.5;
+  ctxClB.strokeStyle = 'rgba(182,182,182,0.22)';
+  ctxClB.lineWidth = 1.5;
+  ctxClR.strokeStyle = 'rgba(188,188,188,0.28)';
+  ctxClR.lineWidth = 1.5;
+  for (let d = -1024; d < 1024; d += 6) {
+    ctxCl.beginPath();
+    ctxCl.moveTo(d, 0);
+    ctxCl.lineTo(d + 1024, 1024);
+    ctxCl.stroke();
     ctxClB.beginPath();
     ctxClB.moveTo(d, 0);
-    ctxClB.lineTo(d + 512, 512);
+    ctxClB.lineTo(d + 1024, 1024);
     ctxClB.stroke();
+    if (d % 12 === 0) {
+      ctxClR.beginPath();
+      ctxClR.moveTo(d, 0);
+      ctxClR.lineTo(d + 1024, 1024);
+      ctxClR.stroke();
+    }
   }
-  for (let i = 0; i < 9500; i++) {
-    const x = clRng() * 512;
-    const y = clRng() * 512;
-    const hi = clRng() > 0.5;
-    ctxCl.fillStyle = hi ? 'rgba(255,255,255,0.055)' : 'rgba(14,18,26,0.065)';
-    ctxCl.fillRect(x, y, 2, 2);
-    ctxClB.fillStyle = hi ? 'rgba(165,165,165,0.25)' : 'rgba(90,90,90,0.25)';
-    ctxClB.fillRect(x, y, 2, 2);
+  // Organic woven heather slub fibers (gives coats tactile woolen depth up close!)
+  for (let i = 0; i < 24000; i++) {
+    const x = clRng() * 1024;
+    const y = clRng() * 1024;
+    const hi = clRng() > 0.48;
+    const len = 2 + clRng() * 4;
+    const horiz = clRng() > 0.5;
+    ctxCl.fillStyle = hi ? 'rgba(255,252,248,0.068)' : 'rgba(12,16,24,0.075)';
+    ctxCl.fillRect(x, y, horiz ? len : 1.5, horiz ? 1.5 : len);
+    ctxClB.fillStyle = hi ? 'rgba(184,184,184,0.32)' : 'rgba(78,78,78,0.32)';
+    ctxClB.fillRect(x, y, horiz ? len : 1.5, horiz ? 1.5 : len);
+    if (i % 3 === 0) {
+      ctxClR.fillStyle = hi ? 'rgba(180,180,180,0.24)' : 'rgba(238,238,238,0.24)';
+      ctxClR.fillRect(x, y, 2, 2);
+    }
   }
 
-  // Organic draped cloth folds & tension wrinkles (soft S-curved shaded ridges & valleys!)
+  // Organic multi-scale draped fabric folds & bias tension creases (deep shadowed valleys + soft luminous crests!)
   const drawClothFold = (
     x0: number,
     y0: number,
@@ -1286,138 +1316,174 @@ function buildUtilitySprites(anisotropy: number) {
     width: number,
     depth: number
   ) => {
-    const cx = (x0 + x1) * 0.5 + (clRng() - 0.5) * 26;
-    const cy = (y0 + y1) * 0.5 + (clRng() - 0.5) * 18;
-    // Soft valley shadow on albedo + deep valley in bump
+    const cx = (x0 + x1) * 0.5 + (clRng() - 0.5) * 48;
+    const cy = (y0 + y1) * 0.5 + (clRng() - 0.5) * 34;
+
     ctxCl.save();
-    ctxCl.strokeStyle = `rgba(14,18,26,${0.16 * depth})`;
+    ctxCl.strokeStyle = `rgba(10,14,22,${0.22 * depth})`;
     ctxCl.lineWidth = width;
     ctxCl.lineCap = 'round';
-    ctxCl.filter = 'blur(5px)';
+    ctxCl.filter = 'blur(9px)';
     ctxCl.beginPath();
     ctxCl.moveTo(x0, y0);
     ctxCl.quadraticCurveTo(cx, cy, x1, y1);
     ctxCl.stroke();
-    // Soft ridge highlight adjacent to valley
-    ctxCl.strokeStyle = `rgba(255,255,255,${0.11 * depth})`;
-    ctxCl.lineWidth = width * 0.55;
+
+    ctxCl.strokeStyle = `rgba(255,255,255,${0.14 * depth})`;
+    ctxCl.lineWidth = width * 0.56;
     ctxCl.beginPath();
-    ctxCl.moveTo(x0 + width * 0.45, y0);
-    ctxCl.quadraticCurveTo(cx + width * 0.45, cy, x1 + width * 0.45, y1);
+    ctxCl.moveTo(x0 + width * 0.48, y0);
+    ctxCl.quadraticCurveTo(cx + width * 0.48, cy, x1 + width * 0.48, y1);
     ctxCl.stroke();
     ctxCl.restore();
 
     ctxClB.save();
-    ctxClB.filter = 'blur(5px)';
+    ctxClB.filter = 'blur(9px)';
     ctxClB.lineCap = 'round';
-    ctxClB.strokeStyle = `rgba(38,38,38,${0.62 * depth})`;
+    ctxClB.strokeStyle = `rgba(28,28,28,${0.72 * depth})`;
     ctxClB.lineWidth = width;
     ctxClB.beginPath();
     ctxClB.moveTo(x0, y0);
     ctxClB.quadraticCurveTo(cx, cy, x1, y1);
     ctxClB.stroke();
-    ctxClB.strokeStyle = `rgba(222,222,222,${0.56 * depth})`;
-    ctxClB.lineWidth = width * 0.65;
+    ctxClB.strokeStyle = `rgba(234,234,234,${0.66 * depth})`;
+    ctxClB.lineWidth = width * 0.64;
     ctxClB.beginPath();
     ctxClB.moveTo(x0 + width * 0.55, y0);
     ctxClB.quadraticCurveTo(cx + width * 0.55, cy, x1 + width * 0.55, y1);
     ctxClB.stroke();
     ctxClB.restore();
+
+    // Fold valleys are slightly rougher (trapped micro-shadow), fold ridges catch soft cloth sheen!
+    ctxClR.save();
+    ctxClR.filter = 'blur(8px)';
+    ctxClR.lineCap = 'round';
+    ctxClR.strokeStyle = `rgba(248,248,248,${0.32 * depth})`;
+    ctxClR.lineWidth = width;
+    ctxClR.beginPath();
+    ctxClR.moveTo(x0, y0);
+    ctxClR.quadraticCurveTo(cx, cy, x1, y1);
+    ctxClR.stroke();
+    ctxClR.strokeStyle = `rgba(176,176,176,${0.28 * depth})`;
+    ctxClR.lineWidth = width * 0.55;
+    ctxClR.beginPath();
+    ctxClR.moveTo(x0 + width * 0.52, y0);
+    ctxClR.quadraticCurveTo(cx + width * 0.52, cy, x1 + width * 0.52, y1);
+    ctxClR.stroke();
+    ctxClR.restore();
   };
 
-  // Vertical hanging drapery folds along coat/jacket body
-  for (let k = 0; k < 10; k++) {
-    const fx = 28 + k * 49 + (clRng() - 0.5) * 16;
-    drawClothFold(fx, 40 + clRng() * 80, fx + (clRng() - 0.5) * 28, 450 + clRng() * 50, 14 + clRng() * 12, 0.72 + clRng() * 0.35);
+  // Vertical hanging gravity drapery pleats along coat/scarf body
+  for (let k = 0; k < 14; k++) {
+    const fx = 36 + k * 72 + (clRng() - 0.5) * 28;
+    drawClothFold(
+      fx,
+      60 + clRng() * 140,
+      fx + (clRng() - 0.5) * 52,
+      880 + clRng() * 120,
+      24 + clRng() * 20,
+      0.74 + clRng() * 0.36
+    );
   }
-  // Diagonal elbow/waist/shoulder fabric tension creases
-  for (let k = 0; k < 16; k++) {
-    const y = 70 + clRng() * 360;
-    const x = 30 + clRng() * 340;
-    const dx = 75 + clRng() * 110;
-    const dy = (clRng() - 0.5) * 48;
-    drawClothFold(x, y, x + dx, y + dy, 9 + clRng() * 9, 0.55 + clRng() * 0.4);
+  // Natural elbow/waist/shoulder diagonal fabric tension creases
+  for (let k = 0; k < 22; k++) {
+    const y = 130 + clRng() * 720;
+    const x = 40 + clRng() * 720;
+    const dx = 130 + clRng() * 220;
+    const dy = (clRng() - 0.5) * 94;
+    drawClothFold(x, y, x + dx, y + dy, 15 + clRng() * 15, 0.56 + clRng() * 0.42);
   }
 
-  // Tailored center front jacket placket + topstitching + subtle buttons
-  const placketGrad = ctxCl.createLinearGradient(246, 0, 266, 0);
+  // Tailored center front jacket placket + double topstitching + subtle buttons & welt pockets
+  const placketGrad = ctxCl.createLinearGradient(492, 0, 532, 0);
   placketGrad.addColorStop(0, 'rgba(0,0,0,0)');
-  placketGrad.addColorStop(0.5, 'rgba(14,18,26,0.28)');
+  placketGrad.addColorStop(0.5, 'rgba(12,16,24,0.32)');
   placketGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctxCl.fillStyle = placketGrad;
-  ctxCl.fillRect(246, 48, 20, 444);
-  ctxClB.fillStyle = '#484848';
-  ctxClB.fillRect(254, 48, 4, 444);
-  ctxClB.fillStyle = '#c4c4c4';
-  ctxClB.fillRect(258, 48, 3, 444);
+  ctxCl.fillRect(492, 96, 40, 888);
+  ctxClB.fillStyle = '#383838';
+  ctxClB.fillRect(508, 96, 8, 888);
+  ctxClB.fillStyle = '#d0d0d0';
+  ctxClB.fillRect(516, 96, 6, 888);
 
-  // Subtle tailored double-stitch dashed seam lines along placket & hem
-  ctxCl.strokeStyle = 'rgba(240,244,250,0.18)';
-  ctxCl.setLineDash([4, 4]);
-  ctxCl.lineWidth = 1.4;
+  ctxCl.strokeStyle = 'rgba(244,246,252,0.22)';
+  ctxCl.setLineDash([7, 7]);
+  ctxCl.lineWidth = 2.2;
   ctxCl.beginPath();
-  ctxCl.moveTo(244, 54);
-  ctxCl.lineTo(244, 470);
-  ctxCl.moveTo(268, 54);
-  ctxCl.lineTo(268, 470);
-  ctxCl.moveTo(0, 456);
-  ctxCl.lineTo(512, 456);
+  ctxCl.moveTo(488, 108);
+  ctxCl.lineTo(488, 940);
+  ctxCl.moveTo(536, 108);
+  ctxCl.lineTo(536, 940);
+  ctxCl.moveTo(0, 912);
+  ctxCl.lineTo(1024, 912);
   ctxCl.stroke();
   ctxCl.setLineDash([]);
 
-  // Subtle pocket welts on lower jacket front
-  for (const px of [158, 316]) {
-    ctxCl.fillStyle = 'rgba(12,16,24,0.22)';
-    ctxCl.fillRect(px, 344, 42, 7);
-    ctxClB.fillStyle = '#3c3c3c';
-    ctxClB.fillRect(px, 344, 42, 6);
-    ctxClB.fillStyle = '#bcbcbc';
-    ctxClB.fillRect(px, 350, 42, 4);
+  for (const px of [316, 632]) {
+    ctxCl.fillStyle = 'rgba(10,14,22,0.26)';
+    ctxCl.fillRect(px, 688, 84, 14);
+    ctxClB.fillStyle = '#323232';
+    ctxClB.fillRect(px, 688, 84, 12);
+    ctxClB.fillStyle = '#c8c8c8';
+    ctxClB.fillRect(px, 700, 84, 8);
   }
 
   // =========================================================================
-  // LIFELIKE 512x512 HUMAN FACE TEXTURE + SKIN RELIEF BUMP MAP
-  // Aligned for sculpted head UV where u = 0.5 (x = 256) faces +Z!
+  // ULTRA-HIGH-PRECISION 2048x1024 PHOTOREALISTIC HUMAN FACE TEXTURES
+  // Exact spherical (lon, lat) pixel lock matching the 96x72 sculpted 3D head mesh!
+  //   px = (0.5 + lon / (2*PI)) * 2048   |   py = (0.5 - lat / PI) * 1024
+  // - pedFaceSkinMap: pure photorealistic skin/folds/lips/brows (NO ghost double eyes!)
+  //   used by close-up rigged humans who have real 3D clearcoat eyeballs & eyelids!
+  // - pedFaceMap: identical skin + exact-aligned painted eyes for 314 distant street pedestrians!
   // =========================================================================
-  // =========================================================================
-  // HIGH-DETAIL 1024x1024 LIFELIKE HUMAN FACE ALBEDO + PORE/FEATURE BUMP MAP
-  // =========================================================================
-  const [cFace, ctxF] = makeCanvas(1024, 1024);
-  const [cFaceB, ctxFB] = makeCanvas(1024, 1024);
+  const FACE_W = 2048;
+  const FACE_H = 1024;
+  const [cFaceSkin, ctxFS] = makeCanvas(FACE_W, FACE_H);
+  const [cFaceB, ctxFB] = makeCanvas(FACE_W, FACE_H);
   const fRng = mulberry32(73319);
 
-  // Warm multi-zone human skin tone gradient (forehead, warm midface, subtle jaw & neck AO)
-  const fGrad = ctxF.createLinearGradient(0, 0, 0, 1024);
-  fGrad.addColorStop(0.0, '#f5ece4');
-  fGrad.addColorStop(0.28, '#faf2eb');
-  fGrad.addColorStop(0.56, '#f4e6dc');
-  fGrad.addColorStop(0.8, '#e6d4c6');
-  fGrad.addColorStop(1.0, '#c2aba0');
-  ctxF.fillStyle = fGrad;
-  ctxF.fillRect(0, 0, 1024, 1024);
+  const llX = (lon: number) => (0.5 + lon / (Math.PI * 2)) * FACE_W;
+  const llY = (lat: number) => (0.5 - lat / Math.PI) * FACE_H;
+
+  // Multi-zone natural human skin base (warm luminous forehead -> rosy-peach midface -> soft jaw/neck AO)
+  const fGrad = ctxFS.createLinearGradient(0, 0, 0, FACE_H);
+  fGrad.addColorStop(0.0, '#f3eae2');
+  fGrad.addColorStop(0.32, '#f9f1e9');
+  fGrad.addColorStop(0.56, '#f3e5db');
+  fGrad.addColorStop(0.78, '#e3d0c2');
+  fGrad.addColorStop(1.0, '#baa294');
+  ctxFS.fillStyle = fGrad;
+  ctxFS.fillRect(0, 0, FACE_W, FACE_H);
 
   ctxFB.fillStyle = '#808080';
-  ctxFB.fillRect(0, 0, 1024, 1024);
+  ctxFB.fillRect(0, 0, FACE_W, FACE_H);
 
-  // Fine high-frequency skin pores, subtle freckles & organic micro-tonal variation
-  for (let i = 0; i < 24000; i++) {
-    const x = fRng() * 1024;
-    const y = fRng() * 1024;
-    const warm = fRng() > 0.48;
-    ctxF.fillStyle = warm ? 'rgba(208,154,132,0.06)' : 'rgba(255,248,242,0.055)';
-    ctxF.fillRect(x, y, 2, 2);
-    const bv = warm ? 114 : 142;
+  // Ultra-fine high-frequency skin pores, micro-capillaries & organic complexion variation
+  for (let i = 0; i < 52000; i++) {
+    const x = fRng() * FACE_W;
+    const y = fRng() * FACE_H;
+    const r = fRng();
+    ctxFS.fillStyle =
+      r > 0.52
+        ? 'rgba(206,144,122,0.055)'
+        : r > 0.14
+        ? 'rgba(255,248,242,0.05)'
+        : 'rgba(164,108,92,0.045)';
+    ctxFS.fillRect(x, y, 2, 2);
+    const bv = r > 0.5 ? 112 : 144;
     ctxFB.fillStyle = `rgba(${bv},${bv},${bv},0.42)`;
     ctxFB.fillRect(x, y, 2, 2);
   }
+  // Extra dense fine skin-pore micro-relief across the nose, cheeks & forehead T-zone!
+  for (let i = 0; i < 16000; i++) {
+    const x = llX((fRng() - 0.5) * 1.45);
+    const y = llY((fRng() - 0.5) * 1.15);
+    const pore = fRng() > 0.45 ? 96 : 156;
+    ctxFB.fillStyle = `rgba(${pore},${pore},${pore},0.35)`;
+    ctxFB.fillRect(x, y, 1.5, 1.5);
+  }
 
-  // Scale into 512-unit logical face coordinates at crisp 2x native resolution!
-  ctxF.save();
-  ctxF.scale(2, 2);
-  ctxFB.save();
-  ctxFB.scale(2, 2);
-
-  const drawFaceRadial = (
+  const drawFaceEllipse = (
     ctx: CanvasRenderingContext2D,
     cx: number,
     cy: number,
@@ -1439,381 +1505,388 @@ function buildUtilitySprites(anisotropy: number) {
     ctx.restore();
   };
 
-  // Subsurface-like facial color zones: warm rosy cheeks, subtle nose-bridge warmth, cool temple/jaw shading
-  drawFaceRadial(ctxF, 206, 290, 40, 29, 'rgba(212,114,104,0.25)', 'rgba(212,114,104,0)');
-  drawFaceRadial(ctxF, 306, 290, 40, 29, 'rgba(212,114,104,0.25)', 'rgba(212,114,104,0)');
-  drawFaceRadial(ctxF, 256, 276, 19, 25, 'rgba(214,130,114,0.18)', 'rgba(214,130,114,0)');
-  // Subtle natural freckles across nose bridge & upper cheekbones
-  for (let fr = 0; fr < 42; fr++) {
-    const fx = 212 + fRng() * 88;
-    const fy = 266 + fRng() * 28;
-    ctxF.fillStyle = `rgba(148,96,74,${0.08 + fRng() * 0.1})`;
-    ctxF.beginPath();
-    ctxF.arc(fx, fy, 0.75 + fRng() * 0.8, 0, Math.PI * 2);
-    ctxF.fill();
-  }
-  // Forehead, cheekbone & chin natural skin highlights
-  drawFaceRadial(ctxF, 256, 196, 46, 22, 'rgba(255,252,246,0.26)', 'rgba(255,252,246,0)');
-  drawFaceRadial(ctxF, 204, 273, 24, 12, 'rgba(255,250,244,0.22)', 'rgba(255,250,244,0)');
-  drawFaceRadial(ctxF, 308, 273, 24, 12, 'rgba(255,250,244,0.22)', 'rgba(255,250,244,0)');
-  drawFaceRadial(ctxF, 256, 358, 16, 9, 'rgba(255,250,245,0.2)', 'rgba(255,250,245,0)');
-
-  // Orbital eye socket natural depth, tear trough & temple contour
-  drawFaceRadial(ctxF, 222, 248, 29, 20, 'rgba(92,58,48,0.34)', 'rgba(92,58,48,0)');
-  drawFaceRadial(ctxF, 290, 248, 29, 20, 'rgba(92,58,48,0.34)', 'rgba(92,58,48,0)');
-  drawFaceRadial(ctxF, 168, 250, 26, 48, 'rgba(82,56,48,0.2)', 'rgba(82,56,48,0)');
-  drawFaceRadial(ctxF, 344, 250, 26, 48, 'rgba(82,56,48,0.2)', 'rgba(82,56,48,0)');
-
-  // Subtle nasolabial folds, under-eye contour & brow-furrow depth
-  ctxF.strokeStyle = 'rgba(108,70,58,0.18)';
-  ctxF.lineWidth = 2.8;
-  ctxF.lineCap = 'round';
-  ctxF.beginPath();
-  ctxF.moveTo(234, 292);
-  ctxF.quadraticCurveTo(222, 314, 224, 336);
-  ctxF.moveTo(278, 292);
-  ctxF.quadraticCurveTo(290, 314, 288, 336);
-  ctxF.stroke();
-
-  // Natural feathered multi-hair eyebrows (36 individual fine hair strokes per brow!)
-  ctxF.lineCap = 'round';
-  for (let side = -1; side <= 1; side += 2) {
-    const cx = 256 + side * 34;
-    for (let h = 0; h < 36; h++) {
-      const t = h / 35;
-      const bx = cx - side * 21 + side * t * 42;
-      const arch = Math.sin(t * Math.PI) * 8.2;
-      const by = 223 - arch + (fRng() - 0.5) * 2.0;
-      const alpha = 0.28 + Math.sin(t * Math.PI) * 0.44;
-      ctxF.strokeStyle = `rgba(34,22,16,${alpha})`;
-      ctxF.lineWidth = 1.25;
-      ctxF.beginPath();
-      ctxF.moveTo(bx, by + 2.6);
-      ctxF.lineTo(bx + side * 3.8, by - 3.0);
-      ctxF.stroke();
-
-      ctxFB.strokeStyle = 'rgba(196,196,196,0.5)';
-      ctxFB.lineWidth = 1.3;
-      ctxFB.beginPath();
-      ctxFB.moveTo(bx, by + 2.6);
-      ctxFB.lineTo(bx + side * 3.8, by - 3.0);
-      ctxFB.stroke();
-    }
+  // Portrait 3-Zone Subsurface Skin Undertones (warm golden forehead, blood-rich rosy cheeks/nose/ears, cool slate jaw/under-eye!)
+  drawFaceEllipse(ctxFS, llX(0), llY(0.36), 195, 76, 'rgba(255,232,196,0.20)', 'rgba(255,232,196,0)');
+  drawFaceEllipse(ctxFS, llX(-0.54), llY(-0.14), 118, 68, 'rgba(216,104,94,0.24)', 'rgba(216,104,94,0)');
+  drawFaceEllipse(ctxFS, llX(0.54), llY(-0.14), 118, 68, 'rgba(216,104,94,0.24)', 'rgba(216,104,94,0)');
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.20), 54, 48, 'rgba(214,116,104,0.20)', 'rgba(214,116,104,0)');
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.68), 165, 56, 'rgba(84,104,126,0.14)', 'rgba(84,104,126,0)');
+  // Cheekbone specular highlights, forehead boss & chin highlight
+  drawFaceEllipse(ctxFS, llX(0), llY(0.38), 140, 48, 'rgba(255,252,246,0.24)', 'rgba(255,252,246,0)');
+  drawFaceEllipse(ctxFS, llX(-0.48), llY(-0.08), 76, 30, 'rgba(255,250,244,0.24)', 'rgba(255,250,244,0)');
+  drawFaceEllipse(ctxFS, llX(0.48), llY(-0.08), 76, 30, 'rgba(255,250,244,0.24)', 'rgba(255,250,244,0)');
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.74), 52, 22, 'rgba(255,250,244,0.20)', 'rgba(255,250,244,0)');
+  // Subtle natural freckles scattered softly across nose bridge & upper cheekbones
+  for (let fr = 0; fr < 78; fr++) {
+    const flon = (fRng() - 0.5) * 1.15;
+    const flat = -0.05 - fRng() * 0.22;
+    ctxFS.fillStyle = `rgba(146,92,70,${0.07 + fRng() * 0.10})`;
+    ctxFS.beginPath();
+    ctxFS.arc(llX(flon), llY(flat), 1.2 + fRng() * 1.6, 0, Math.PI * 2);
+    ctxFS.fill();
   }
 
-  // Lifelike High-Detail Human Eyes (deep eyelid crease, shadowed sclera, radial iris fibers, limbal ring, twin catchlights, individual lashes!)
-  for (const ex of [222, 290]) {
-    const isLeft = ex < 256;
-    // Upper eyelid crease fold + subtle brow-bone highlight
-    drawFaceRadial(ctxF, ex, 236, 15, 5, 'rgba(255,248,242,0.2)', 'rgba(255,248,242,0)');
-    ctxF.strokeStyle = 'rgba(76,46,38,0.56)';
-    ctxF.lineWidth = 1.85;
-    ctxF.beginPath();
-    ctxF.moveTo(ex - 16.5, 245.5);
-    ctxF.quadraticCurveTo(ex, 230.5, ex + 16.5, 245.5);
-    ctxF.stroke();
-    ctxFB.strokeStyle = '#3c3c3c';
-    ctxFB.lineWidth = 2.4;
+  // Subtle temple hollow & mandibular jawline sculptural ambient shading
+  for (const s of [-1, 1]) {
+    drawFaceEllipse(ctxFS, llX(s * 0.88), llY(0.18), 72, 118, 'rgba(86,58,48,0.20)', 'rgba(86,58,48,0)');
+    drawFaceEllipse(ctxFS, llX(s * 0.64), llY(-0.42), 82, 58, 'rgba(86,56,48,0.16)', 'rgba(86,56,48,0)');
+  }
+
+  // Exact-aligned Orbital Shading, Upper Supratarsal Eyelid Crease, Tear Troughs, Crow's Feet & Fine Natural Brow Hairs!
+  // Matches 3D eyeball sockets at EXACT lon = ±0.365, lat = +0.032!
+  for (const s of [-1, 1]) {
+    const ex = llX(s * 0.365);
+    const ey = llY(0.032);
+    // Soft anatomical orbital shadow (warm bronze-rose lid tone, never heavy raccoon circles!)
+    drawFaceEllipse(ctxFS, ex, ey - 8, 66, 38, 'rgba(104,64,54,0.28)', 'rgba(104,64,54,0)');
+    // Warm rosy vascular lid blush + inner canthus depth
+    drawFaceEllipse(ctxFS, ex - s * 34, ey + 2, 22, 18, 'rgba(112,62,56,0.28)', 'rgba(112,62,56,0)');
+    // Brow-bone subtle highlight just below outer brow arch
+    drawFaceEllipse(ctxFS, ex + s * 14, llY(0.135), 42, 14, 'rgba(255,250,244,0.22)', 'rgba(255,250,244,0)');
+
+    // Crisp upper supratarsal eyelid fold crease (exact match to 3D sculpted upper eyelid ridge!)
+    ctxFS.strokeStyle = 'rgba(78,44,36,0.52)';
+    ctxFS.lineWidth = 3.2;
+    ctxFS.lineCap = 'round';
+    ctxFS.beginPath();
+    ctxFS.moveTo(ex - s * 42, ey - 10);
+    ctxFS.quadraticCurveTo(ex + s * 2, ey - 32, ex + s * 44, ey - 6);
+    ctxFS.stroke();
+
+    ctxFB.strokeStyle = '#363636';
+    ctxFB.lineWidth = 4.2;
+    ctxFB.lineCap = 'round';
     ctxFB.beginPath();
-    ctxFB.moveTo(ex - 16.5, 245.5);
-    ctxFB.quadraticCurveTo(ex, 230.5, ex + 16.5, 245.5);
+    ctxFB.moveTo(ex - s * 42, ey - 10);
+    ctxFB.quadraticCurveTo(ex + s * 2, ey - 32, ex + s * 44, ey - 6);
     ctxFB.stroke();
 
-    // Almond eye opening with crisp sclera shading + tear duct caruncle
-    ctxF.save();
-    ctxF.beginPath();
-    ctxF.moveTo(ex - 15.5, 249);
-    ctxF.quadraticCurveTo(ex, 237.2, ex + 15.5, 249);
-    ctxF.quadraticCurveTo(ex, 257.2, ex - 15.5, 249);
-    ctxF.closePath();
-    ctxF.clip();
+    // Soft natural lash-root ambient shadow framing the 3D eyeball aperture
+    ctxFS.strokeStyle = 'rgba(42,24,20,0.48)';
+    ctxFS.lineWidth = 4.5;
+    ctxFS.beginPath();
+    ctxFS.moveTo(ex - s * 36, ey + 2);
+    ctxFS.quadraticCurveTo(ex, ey - 20, ex + s * 38, ey + 1);
+    ctxFS.stroke();
+    ctxFS.strokeStyle = 'rgba(84,52,46,0.34)';
+    ctxFS.lineWidth = 2.6;
+    ctxFS.beginPath();
+    ctxFS.moveTo(ex - s * 34, ey + 3);
+    ctxFS.quadraticCurveTo(ex, ey + 18, ex + s * 36, ey + 2);
+    ctxFS.stroke();
 
-    const scleraGrad = ctxF.createLinearGradient(ex, 238, ex, 257);
-    scleraGrad.addColorStop(0, '#c8c3bf');
-    scleraGrad.addColorStop(0.28, '#faf8f6');
-    scleraGrad.addColorStop(0.85, '#f2eeea');
-    scleraGrad.addColorStop(1, '#dbd4cf');
-    ctxF.fillStyle = scleraGrad;
-    ctxF.fillRect(ex - 17, 237, 34, 22);
-
-    // Subtle pink inner tear duct caruncle
-    ctxF.fillStyle = 'rgba(202,114,108,0.68)';
-    ctxF.beginPath();
-    ctxF.arc(isLeft ? ex + 13.4 : ex - 13.4, 249.4, 3.2, 0, Math.PI * 2);
-    ctxF.fill();
-
-    // Dark limbal ring + detailed striated iris + jet-black pupil
-    ctxF.fillStyle = '#1b1a1c';
-    ctxF.beginPath();
-    ctxF.arc(ex, 248.4, 7.6, 0, Math.PI * 2);
-    ctxF.fill();
-
-    const irisGrad = ctxF.createRadialGradient(ex, 248.4, 1.8, ex, 248.4, 6.9);
-    irisGrad.addColorStop(0, '#5a7486');
-    irisGrad.addColorStop(0.52, '#4a6476');
-    irisGrad.addColorStop(0.85, '#2b3a46');
-    irisGrad.addColorStop(1, '#1a2026');
-    ctxF.fillStyle = irisGrad;
-    ctxF.beginPath();
-    ctxF.arc(ex, 248.4, 6.8, 0, Math.PI * 2);
-    ctxF.fill();
-
-    // Fine radial iris fibers
-    ctxF.strokeStyle = 'rgba(175,205,220,0.34)';
-    ctxF.lineWidth = 0.65;
-    for (let f = 0; f < 18; f++) {
-      const ang = (f / 18) * Math.PI * 2;
-      ctxF.beginPath();
-      ctxF.moveTo(ex + Math.cos(ang) * 3.1, 248.4 + Math.sin(ang) * 3.1);
-      ctxF.lineTo(ex + Math.cos(ang) * 6.3, 248.4 + Math.sin(ang) * 6.3);
-      ctxF.stroke();
-    }
-
-    ctxF.fillStyle = '#09090b';
-    ctxF.beginPath();
-    ctxF.arc(ex, 248.4, 3.2, 0, Math.PI * 2);
-    ctxF.fill();
-
-    // Upper eyelid cast shadow over top of iris
-    const lidShadow = ctxF.createLinearGradient(ex, 238, ex, 247);
-    lidShadow.addColorStop(0, 'rgba(14,10,12,0.55)');
-    lidShadow.addColorStop(1, 'rgba(14,10,12,0)');
-    ctxF.fillStyle = lidShadow;
-    ctxF.fillRect(ex - 16, 238, 32, 9);
-
-    // Crisp twin corneal specular catchlights
-    ctxF.fillStyle = 'rgba(255,255,255,0.95)';
-    ctxF.beginPath();
-    ctxF.arc(ex - 2.3, 246.0, 1.65, 0, Math.PI * 2);
-    ctxF.fill();
-    ctxF.fillStyle = 'rgba(255,255,255,0.52)';
-    ctxF.beginPath();
-    ctxF.arc(ex + 2.4, 250.6, 0.9, 0, Math.PI * 2);
-    ctxF.fill();
-    ctxF.restore();
-
-    // Rich upper lash line + individual delicate outer eyelashes + soft lower waterline
-    ctxF.strokeStyle = 'rgba(22,14,12,0.88)';
-    ctxF.lineWidth = 2.4;
-    ctxF.beginPath();
-    ctxF.moveTo(ex - 15.5, 249);
-    ctxF.quadraticCurveTo(ex, 237.2, ex + 15.5, 249);
-    ctxF.stroke();
-
-    // Fine upper lashes fanning upward
-    ctxF.strokeStyle = 'rgba(24,16,14,0.62)';
-    ctxF.lineWidth = 0.85;
-    for (let l = 0; l < 11; l++) {
-      const lt = l / 10;
-      const lx = ex - 13.5 + lt * 27;
-      const ly = 248.5 - Math.sin(lt * Math.PI) * 6.8;
-      const fanX = (lt - 0.5) * 4.5;
-      ctxF.beginPath();
-      ctxF.moveTo(lx, ly);
-      ctxF.lineTo(lx + fanX, ly - 3.0);
-      ctxF.stroke();
-    }
-
-    ctxF.strokeStyle = 'rgba(72,46,40,0.44)';
-    ctxF.lineWidth = 1.25;
-    ctxF.beginPath();
-    ctxF.moveTo(ex - 13.5, 249.8);
-    ctxF.quadraticCurveTo(ex, 257.2, ex + 13.5, 249.8);
-    ctxF.stroke();
-  }
-
-  // Sculpted Nose Bridge Highlight, Soft Side Contour, Tip Highlight & Realistic Nostrils
-  drawFaceRadial(ctxF, 256, 272, 6.2, 24, 'rgba(255,252,246,0.38)', 'rgba(255,252,246,0)');
-  drawFaceRadial(ctxF, 256, 290, 6.5, 5.2, 'rgba(255,252,248,0.34)', 'rgba(255,252,248,0)');
-  drawFaceRadial(ctxF, 242, 278, 8.5, 19, 'rgba(102,68,54,0.22)', 'rgba(102,68,54,0)');
-  drawFaceRadial(ctxF, 270, 278, 8.5, 19, 'rgba(102,68,54,0.22)', 'rgba(102,68,54,0)');
-  drawFaceRadial(ctxF, 256, 299, 17, 7.5, 'rgba(88,56,44,0.34)', 'rgba(88,56,44,0)');
-  for (const nx of [247.5, 264.5]) {
-    ctxF.fillStyle = 'rgba(56,30,24,0.58)';
-    ctxF.beginPath();
-    ctxF.ellipse(nx, 297.2, 4.4, 2.3, nx < 256 ? -0.26 : 0.26, 0, Math.PI * 2);
-    ctxF.fill();
-  }
-  drawFaceRadial(ctxF, 256, 312, 4.5, 8.5, 'rgba(255,250,244,0.26)', 'rgba(255,250,244,0)');
-
-  // Realistic Naturally Shaded Lips (cupid's bow upper lip, fine vertical lip creases, soft lower-lip sheen!)
-  const upperLipGrad = ctxF.createLinearGradient(256, 317, 256, 329);
-  upperLipGrad.addColorStop(0, 'rgba(156,80,76,0.66)');
-  upperLipGrad.addColorStop(1, 'rgba(122,60,58,0.78)');
-  ctxF.fillStyle = upperLipGrad;
-  ctxF.beginPath();
-  ctxF.moveTo(233, 326);
-  ctxF.quadraticCurveTo(246, 317.5, 256, 321.8);
-  ctxF.quadraticCurveTo(266, 317.5, 279, 326);
-  ctxF.quadraticCurveTo(256, 330.2, 233, 326);
-  ctxF.closePath();
-  ctxF.fill();
-
-  const lowerLipGrad = ctxF.createLinearGradient(256, 326, 256, 341);
-  lowerLipGrad.addColorStop(0, 'rgba(168,90,84,0.62)');
-  lowerLipGrad.addColorStop(0.55, 'rgba(186,108,100,0.56)');
-  lowerLipGrad.addColorStop(1, 'rgba(136,72,68,0.36)');
-  ctxF.fillStyle = lowerLipGrad;
-  ctxF.beginPath();
-  ctxF.moveTo(235, 326.5);
-  ctxF.quadraticCurveTo(256, 341.8, 277, 326.5);
-  ctxF.quadraticCurveTo(256, 329.2, 235, 326.5);
-  ctxF.closePath();
-  ctxF.fill();
-
-  // Subtle vertical lip texture lines + glossy lower-lip highlight + mouth corner dimples (commissures)
-  ctxF.strokeStyle = 'rgba(110,50,48,0.24)';
-  ctxF.lineWidth = 0.7;
-  for (let lp = -6; lp <= 6; lp++) {
-    const lx = 256 + lp * 3.1;
-    ctxF.beginPath();
-    ctxF.moveTo(lx, 327.0);
-    ctxF.quadraticCurveTo(lx + lp * 0.25, 333, lx, 337.6);
-    ctxF.stroke();
-    ctxFB.strokeStyle = 'rgba(92,92,92,0.45)';
-    ctxFB.lineWidth = 0.85;
+    // Under-eye tear trough crease (soft diagonal contour sweeping outward under lower lid)
+    ctxFS.strokeStyle = 'rgba(98,70,74,0.24)';
+    ctxFS.lineWidth = 3.4;
+    ctxFS.beginPath();
+    ctxFS.moveTo(ex - s * 36, ey + 18);
+    ctxFS.quadraticCurveTo(ex - s * 4, ey + 34, ex + s * 38, ey + 22);
+    ctxFS.stroke();
+    ctxFB.strokeStyle = 'rgba(78,78,78,0.52)';
+    ctxFB.lineWidth = 4.0;
     ctxFB.beginPath();
-    ctxFB.moveTo(lx, 327.0);
-    ctxFB.quadraticCurveTo(lx + lp * 0.25, 333, lx, 337.6);
-    ctxFB.stroke();
-  }
-  drawFaceRadial(ctxF, 256, 332.5, 11.5, 3.6, 'rgba(255,244,240,0.38)', 'rgba(255,244,240,0)');
-  ctxF.strokeStyle = 'rgba(62,28,26,0.72)';
-  ctxF.lineWidth = 1.65;
-  ctxF.beginPath();
-  ctxF.moveTo(231.5, 326.0);
-  ctxF.quadraticCurveTo(256, 329.0, 280.5, 326.0);
-  ctxF.stroke();
-  ctxFB.strokeStyle = '#2c2c2c';
-  ctxFB.lineWidth = 2.6;
-  ctxFB.beginPath();
-  ctxFB.moveTo(231.5, 326.0);
-  ctxFB.quadraticCurveTo(256, 329.0, 280.5, 326.0);
-  ctxFB.stroke();
-  // Mouth corner commissure shadows + labiomental chin crease
-  drawFaceRadial(ctxF, 231, 326.5, 5.2, 4.2, 'rgba(72,40,34,0.42)', 'rgba(72,40,34,0)');
-  drawFaceRadial(ctxF, 281, 326.5, 5.2, 4.2, 'rgba(72,40,34,0.42)', 'rgba(72,40,34,0)');
-  drawFaceRadial(ctxF, 256, 346.8, 17, 5.6, 'rgba(84,54,46,0.34)', 'rgba(84,54,46,0)');
-  // Twin philtrum ridges framing the upper-lip groove
-  for (const px of [251.5, 260.5]) {
-    drawFaceRadial(ctxF, px, 311, 2.2, 8.2, 'rgba(255,248,242,0.22)', 'rgba(255,248,242,0)');
-    ctxFB.strokeStyle = 'rgba(182,182,182,0.42)';
-    ctxFB.lineWidth = 1.6;
-    ctxFB.beginPath();
-    ctxFB.moveTo(px, 303);
-    ctxFB.lineTo(px + (px < 256 ? -1.4 : 1.4), 319);
-    ctxFB.stroke();
-  }
-
-  // =========================================================================
-  // PHOTOREALISTIC HUMAN FACIAL FOLDS, WRINKLES & SUBSURFACE PORTRAIT ZONES
-  // Nasolabial smile folds, under-eye tear troughs, crow's feet, forehead creases & skin zones!
-  // =========================================================================
-  // Classic 3-zone human skin realism (warm golden forehead, rosy cheek/nose/lid blood flow, cool jaw/under-eye)
-  drawFaceRadial(ctxF, 256, 188, 56, 26, 'rgba(255,232,198,0.16)', 'rgba(255,232,198,0)');
-  drawFaceRadial(ctxF, 206, 284, 34, 24, 'rgba(214,104,96,0.16)', 'rgba(214,104,96,0)');
-  drawFaceRadial(ctxF, 306, 284, 34, 24, 'rgba(214,104,96,0.16)', 'rgba(214,104,96,0)');
-  drawFaceRadial(ctxF, 256, 290, 14, 10, 'rgba(210,112,104,0.14)', 'rgba(210,112,104,0)');
-  drawFaceRadial(ctxF, 256, 368, 48, 22, 'rgba(92,108,128,0.12)', 'rgba(92,108,128,0)');
-
-  // Nasolabial folds (natural curves from nostril wings sweeping down past mouth corners!)
-  for (const side of [-1, 1]) {
-    const nx0 = 256 + side * 16.5;
-    const nx1 = 256 + side * 32.5;
-    const nx2 = 256 + side * 31.0;
-    ctxF.strokeStyle = 'rgba(96,60,48,0.28)';
-    ctxF.lineWidth = 2.4;
-    ctxF.beginPath();
-    ctxF.moveTo(nx0, 294);
-    ctxF.quadraticCurveTo(nx1, 308, nx2, 333);
-    ctxF.stroke();
-
-    // Subtle soft highlight just outside the nasolabial fold (cheek fullness!)
-    ctxF.strokeStyle = 'rgba(255,248,240,0.14)';
-    ctxF.lineWidth = 2.8;
-    ctxF.beginPath();
-    ctxF.moveTo(nx0 + side * 3.2, 292);
-    ctxF.quadraticCurveTo(nx1 + side * 3.8, 307, nx2 + side * 3.2, 331);
-    ctxF.stroke();
-
-    // Matching bump groove so raking street/cabin light catches the fold!
-    ctxFB.strokeStyle = 'rgba(72,72,72,0.58)';
-    ctxFB.lineWidth = 3.0;
-    ctxFB.beginPath();
-    ctxFB.moveTo(nx0, 294);
-    ctxFB.quadraticCurveTo(nx1, 308, nx2, 333);
-    ctxFB.stroke();
-
-    // Under-eye tear trough + soft orbital lower-lid crease
-    const ex = 256 + side * 34;
-    ctxF.strokeStyle = 'rgba(98,74,78,0.24)';
-    ctxF.lineWidth = 1.9;
-    ctxF.beginPath();
-    ctxF.moveTo(ex - side * 14, 257);
-    ctxF.quadraticCurveTo(ex - side * 2, 265.5, ex + side * 16, 260.5);
-    ctxF.stroke();
-    ctxFB.strokeStyle = 'rgba(84,84,84,0.48)';
-    ctxFB.lineWidth = 2.2;
-    ctxFB.beginPath();
-    ctxFB.moveTo(ex - side * 14, 257);
-    ctxFB.quadraticCurveTo(ex - side * 2, 265.5, ex + side * 16, 260.5);
+    ctxFB.moveTo(ex - s * 36, ey + 18);
+    ctxFB.quadraticCurveTo(ex - s * 4, ey + 34, ex + s * 38, ey + 22);
     ctxFB.stroke();
 
     // Delicate fine crow's feet radiating from outer eye corners
-    ctxF.strokeStyle = 'rgba(92,58,48,0.22)';
-    ctxF.lineWidth = 0.85;
-    ctxFB.strokeStyle = 'rgba(88,88,88,0.42)';
-    ctxFB.lineWidth = 1.0;
     for (let cf = -1; cf <= 1; cf++) {
-      const cx0 = ex + side * 15.5;
-      const cy0 = 249.5 + cf * 2.2;
-      const cx1 = cx0 + side * (8.5 - Math.abs(cf) * 1.5);
-      const cy1 = cy0 + cf * 5.2;
-      ctxF.beginPath();
-      ctxF.moveTo(cx0, cy0);
-      ctxF.quadraticCurveTo((cx0 + cx1) * 0.5, cy0 + cf * 1.6, cx1, cy1);
-      ctxF.stroke();
+      const cx0 = ex + s * 40;
+      const cy0 = ey + 2 + cf * 5.0;
+      const cx1 = cx0 + s * (24 - Math.abs(cf) * 4);
+      const cy1 = cy0 + cf * 11.5;
+      ctxFS.strokeStyle = 'rgba(96,58,48,0.22)';
+      ctxFS.lineWidth = 1.6;
+      ctxFS.beginPath();
+      ctxFS.moveTo(cx0, cy0);
+      ctxFS.quadraticCurveTo((cx0 + cx1) * 0.5, cy0 + cf * 3.5, cx1, cy1);
+      ctxFS.stroke();
+      ctxFB.strokeStyle = 'rgba(86,86,86,0.46)';
+      ctxFB.lineWidth = 1.9;
       ctxFB.beginPath();
       ctxFB.moveTo(cx0, cy0);
-      ctxFB.quadraticCurveTo((cx0 + cx1) * 0.5, cy0 + cf * 1.6, cx1, cy1);
+      ctxFB.quadraticCurveTo((cx0 + cx1) * 0.5, cy0 + cf * 3.5, cx1, cy1);
+      ctxFB.stroke();
+    }
+
+    // Fine natural multi-hair eyebrow bed (68 delicate hairs per brow aligned right at lat = +0.205!)
+    const bxStart = llX(s * 0.145);
+    const bxEnd = llX(s * 0.605);
+    const byBase = llY(0.188);
+    for (let h = 0; h < 68; h++) {
+      const t = h / 67;
+      const bx = THREE.MathUtils.lerp(bxStart, bxEnd, t);
+      const arch = Math.sin(Math.pow(t, 0.85) * Math.PI) * 19.5;
+      const by = byBase - arch + (fRng() - 0.5) * 4.2;
+      const alpha = 0.22 + Math.sin(t * Math.PI) * 0.42;
+      ctxFS.strokeStyle = `rgba(38,24,18,${alpha})`;
+      ctxFS.lineWidth = 2.0;
+      ctxFS.beginPath();
+      ctxFS.moveTo(bx, by + 5.5);
+      ctxFS.lineTo(bx + s * (4.5 + t * 4.0), by - 6.0 + t * 3.0);
+      ctxFS.stroke();
+      ctxFB.strokeStyle = 'rgba(202,202,202,0.52)';
+      ctxFB.lineWidth = 2.1;
+      ctxFB.beginPath();
+      ctxFB.moveTo(bx, by + 5.5);
+      ctxFB.lineTo(bx + s * (4.5 + t * 4.0), by - 6.0 + t * 3.0);
       ctxFB.stroke();
     }
   }
 
-  // Subtle horizontal forehead expression micro-lines + glabella bridge lines
+  // Exact-aligned Sculpted Nose Bridge Highlight, Lateral Planes, Alar Wing Creases & Dark Nostril Recesses!
+  // Matches 3D nose tip at lon=0, lat=-0.215 and nostrils at lon=±0.105, lat=-0.255!
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.09), 15, 58, 'rgba(255,252,248,0.40)', 'rgba(255,252,248,0)');
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.215), 22, 14, 'rgba(255,252,248,0.42)', 'rgba(255,252,248,0)');
+  for (const s of [-1, 1]) {
+    drawFaceEllipse(ctxFS, llX(s * 0.115), llY(-0.11), 22, 54, 'rgba(96,62,50,0.24)', 'rgba(96,62,50,0)');
+    // Crisp alar wing crease where nostril wing tucks into cheek
+    ctxFS.strokeStyle = 'rgba(84,48,40,0.42)';
+    ctxFS.lineWidth = 3.2;
+    ctxFS.beginPath();
+    ctxFS.arc(llX(s * 0.135), llY(-0.236), 14, s > 0 ? -0.6 : Math.PI - 0.9, s > 0 ? 1.0 : Math.PI + 0.6);
+    ctxFS.stroke();
+    ctxFB.strokeStyle = '#3c3c3c';
+    ctxFB.lineWidth = 3.8;
+    ctxFB.beginPath();
+    ctxFB.arc(llX(s * 0.135), llY(-0.236), 14, s > 0 ? -0.6 : Math.PI - 0.9, s > 0 ? 1.0 : Math.PI + 0.6);
+    ctxFB.stroke();
+
+    // Realistic shadowed nostril recess
+    ctxFS.fillStyle = 'rgba(42,20,16,0.68)';
+    ctxFS.beginPath();
+    ctxFS.ellipse(llX(s * 0.088), llY(-0.256), 12.5, 6.2, s * 0.24, 0, Math.PI * 2);
+    ctxFS.fill();
+    ctxFB.fillStyle = '#181818';
+    ctxFB.beginPath();
+    ctxFB.ellipse(llX(s * 0.088), llY(-0.256), 12.5, 6.2, s * 0.24, 0, Math.PI * 2);
+    ctxFB.fill();
+  }
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.272), 46, 16, 'rgba(84,52,42,0.34)', 'rgba(84,52,42,0)');
+
+  // Twin Sculpted Philtrum Columns + Central Philtrum Dimple (lon = ±0.042, lat = -0.285..-0.385)
+  drawFaceEllipse(ctxFS, llX(0), llY(-0.342), 9, 20, 'rgba(104,68,56,0.22)', 'rgba(104,68,56,0)');
+  for (const s of [-1, 1]) {
+    drawFaceEllipse(ctxFS, llX(s * 0.044), llY(-0.34), 6, 20, 'rgba(255,250,244,0.28)', 'rgba(255,250,244,0)');
+    ctxFB.strokeStyle = 'rgba(196,196,196,0.52)';
+    ctxFB.lineWidth = 3.2;
+    ctxFB.beginPath();
+    ctxFB.moveTo(llX(s * 0.036), llY(-0.288));
+    ctxFB.lineTo(llX(s * 0.056), llY(-0.388));
+    ctxFB.stroke();
+  }
+
+  // Exact-aligned Photorealistic Sculpted Lips (mouth corners at lon = ±0.225, parting at lat = -0.445!)
+  const mouthL = llX(-0.225);
+  const mouthR = llX(0.225);
+  const mouthC = llX(0);
+  const lipLineY = llY(-0.445);
+  const upperBowY = llY(-0.392);
+  const upperDipY = llY(-0.412);
+  const lowerBotY = llY(-0.522);
+
+  // Subtle upper lip white-roll highlight along Cupid's bow!
+  ctxFS.strokeStyle = 'rgba(255,250,245,0.36)';
+  ctxFS.lineWidth = 3.0;
+  ctxFS.beginPath();
+  ctxFS.moveTo(mouthL + 8, lipLineY - 2);
+  ctxFS.quadraticCurveTo(llX(-0.075), upperBowY - 3, mouthC, upperDipY - 2);
+  ctxFS.quadraticCurveTo(llX(0.075), upperBowY - 3, mouthR - 8, lipLineY - 2);
+  ctxFS.stroke();
+
+  const upperLipGrad = ctxFS.createLinearGradient(mouthC, upperBowY, mouthC, lipLineY + 6);
+  upperLipGrad.addColorStop(0, 'rgba(162,78,74,0.68)');
+  upperLipGrad.addColorStop(1, 'rgba(116,52,50,0.82)');
+  ctxFS.fillStyle = upperLipGrad;
+  ctxFS.beginPath();
+  ctxFS.moveTo(mouthL, lipLineY);
+  ctxFS.quadraticCurveTo(llX(-0.075), upperBowY, mouthC, upperDipY);
+  ctxFS.quadraticCurveTo(llX(0.075), upperBowY, mouthR, lipLineY);
+  ctxFS.quadraticCurveTo(mouthC, lipLineY + 7.5, mouthL, lipLineY);
+  ctxFS.closePath();
+  ctxFS.fill();
+
+  const lowerLipGrad = ctxFS.createLinearGradient(mouthC, lipLineY, mouthC, lowerBotY);
+  lowerLipGrad.addColorStop(0, 'rgba(166,84,78,0.64)');
+  lowerLipGrad.addColorStop(0.5, 'rgba(192,108,100,0.62)');
+  lowerLipGrad.addColorStop(1, 'rgba(138,70,66,0.34)');
+  ctxFS.fillStyle = lowerLipGrad;
+  ctxFS.beginPath();
+  ctxFS.moveTo(mouthL + 5, lipLineY + 1);
+  ctxFS.quadraticCurveTo(mouthC, lowerBotY, mouthR - 5, lipLineY + 1);
+  ctxFS.quadraticCurveTo(mouthC, lipLineY + 6, mouthL + 5, lipLineY + 1);
+  ctxFS.closePath();
+  ctxFS.fill();
+
+  // Crisp vertical lip micro-creases (both albedo & bump!) + glossy moist lower-lip highlight
+  for (let lp = -10; lp <= 10; lp++) {
+    const lx = mouthC + lp * 6.2;
+    const tEdge = 1 - Math.abs(lp) / 11.5;
+    const yEnd = lipLineY + 5 + tEdge * 20;
+    ctxFS.strokeStyle = 'rgba(104,46,44,0.24)';
+    ctxFS.lineWidth = 1.2;
+    ctxFS.beginPath();
+    ctxFS.moveTo(lx, lipLineY + 2);
+    ctxFS.quadraticCurveTo(lx + lp * 0.45, (lipLineY + yEnd) * 0.5, lx, yEnd);
+    ctxFS.stroke();
+
+    ctxFB.strokeStyle = 'rgba(84,84,84,0.52)';
+    ctxFB.lineWidth = 1.6;
+    ctxFB.beginPath();
+    ctxFB.moveTo(lx, lipLineY + 2);
+    ctxFB.quadraticCurveTo(lx + lp * 0.45, (lipLineY + yEnd) * 0.5, lx, yEnd);
+    ctxFB.stroke();
+  }
+  drawFaceEllipse(ctxFS, mouthC, llY(-0.486), 36, 8.5, 'rgba(255,246,242,0.44)', 'rgba(255,246,242,0)');
+  // Lip parting shadow + deep bump seam + oral commissure pockets + labiomental chin crease
+  ctxFS.strokeStyle = 'rgba(54,22,20,0.78)';
+  ctxFS.lineWidth = 3.2;
+  ctxFS.beginPath();
+  ctxFS.moveTo(mouthL - 2, lipLineY);
+  ctxFS.quadraticCurveTo(mouthC, lipLineY + 6.5, mouthR + 2, lipLineY);
+  ctxFS.stroke();
+  ctxFB.strokeStyle = '#222222';
+  ctxFB.lineWidth = 5.0;
+  ctxFB.beginPath();
+  ctxFB.moveTo(mouthL - 2, lipLineY);
+  ctxFB.quadraticCurveTo(mouthC, lipLineY + 6.5, mouthR + 2, lipLineY);
+  ctxFB.stroke();
+
+  drawFaceEllipse(ctxFS, mouthL - 2, lipLineY + 1, 14, 11, 'rgba(68,36,30,0.48)', 'rgba(68,36,30,0)');
+  drawFaceEllipse(ctxFS, mouthR + 2, lipLineY + 1, 14, 11, 'rgba(68,36,30,0.48)', 'rgba(68,36,30,0)');
+  drawFaceEllipse(ctxFS, mouthC, llY(-0.595), 54, 15, 'rgba(82,50,42,0.36)', 'rgba(82,50,42,0)');
+  ctxFB.strokeStyle = 'rgba(68,68,68,0.52)';
+  ctxFB.lineWidth = 5.5;
+  ctxFB.beginPath();
+  ctxFB.moveTo(llX(-0.14), llY(-0.585));
+  ctxFB.quadraticCurveTo(mouthC, llY(-0.608), llX(0.14), llY(-0.585));
+  ctxFB.stroke();
+
+  // Exact-aligned Nasolabial Smile Folds + Soft Cheek Fullness Rim
+  for (const s of [-1, 1]) {
+    const x0 = llX(s * 0.155);
+    const y0 = llY(-0.238);
+    const x1 = llX(s * 0.285);
+    const y1 = llY(-0.355);
+    const x2 = llX(s * 0.275);
+    const y2 = llY(-0.485);
+
+    ctxFS.strokeStyle = 'rgba(92,56,46,0.28)';
+    ctxFS.lineWidth = 4.6;
+    ctxFS.lineCap = 'round';
+    ctxFS.beginPath();
+    ctxFS.moveTo(x0, y0);
+    ctxFS.quadraticCurveTo(x1, y1, x2, y2);
+    ctxFS.stroke();
+
+    ctxFS.strokeStyle = 'rgba(255,248,242,0.16)';
+    ctxFS.lineWidth = 5.5;
+    ctxFS.beginPath();
+    ctxFS.moveTo(x0 + s * 7.5, y0 - 4);
+    ctxFS.quadraticCurveTo(x1 + s * 9.0, y1 - 2, x2 + s * 7.5, y2 - 2);
+    ctxFS.stroke();
+
+    ctxFB.strokeStyle = 'rgba(66,66,66,0.62)';
+    ctxFB.lineWidth = 5.8;
+    ctxFB.lineCap = 'round';
+    ctxFB.beginPath();
+    ctxFB.moveTo(x0, y0);
+    ctxFB.quadraticCurveTo(x1, y1, x2, y2);
+    ctxFB.stroke();
+  }
+
+  // Subtle Horizontal Forehead Expression Lines + Glabella Vertical Lines
   for (let fl = 0; fl < 3; fl++) {
-    const fy = 186 + fl * 9.5;
-    ctxF.strokeStyle = `rgba(98,66,54,${0.14 - fl * 0.02})`;
-    ctxF.lineWidth = 1.0;
-    ctxF.beginPath();
-    ctxF.moveTo(212, fy + 2.5);
-    ctxF.quadraticCurveTo(256, fy - 3.5, 300, fy + 2.5);
-    ctxF.stroke();
+    const fy = llY(0.415 - fl * 0.056);
+    ctxFS.strokeStyle = `rgba(96,62,50,${0.15 - fl * 0.025})`;
+    ctxFS.lineWidth = 2.0;
+    ctxFS.beginPath();
+    ctxFS.moveTo(llX(-0.42), fy + 6);
+    ctxFS.quadraticCurveTo(llX(0), fy - 7, llX(0.42), fy + 6);
+    ctxFS.stroke();
 
-    ctxFB.strokeStyle = 'rgba(92,92,92,0.34)';
-    ctxFB.lineWidth = 1.3;
+    ctxFB.strokeStyle = 'rgba(86,86,86,0.38)';
+    ctxFB.lineWidth = 2.6;
     ctxFB.beginPath();
-    ctxFB.moveTo(212, fy + 2.5);
-    ctxFB.quadraticCurveTo(256, fy - 3.5, 300, fy + 2.5);
+    ctxFB.moveTo(llX(-0.42), fy + 6);
+    ctxFB.quadraticCurveTo(llX(0), fy - 7, llX(0.42), fy + 6);
     ctxFB.stroke();
   }
-  for (const gx of [251.5, 260.5]) {
-    ctxF.strokeStyle = 'rgba(92,58,48,0.18)';
-    ctxF.lineWidth = 1.1;
-    ctxF.beginPath();
-    ctxF.moveTo(gx, 224);
-    ctxF.lineTo(gx, 236);
-    ctxF.stroke();
-    ctxFB.strokeStyle = 'rgba(84,84,84,0.38)';
-    ctxFB.lineWidth = 1.4;
+  for (const s of [-1, 1]) {
+    const gx = llX(s * 0.042);
+    ctxFS.strokeStyle = 'rgba(92,56,46,0.20)';
+    ctxFS.lineWidth = 2.2;
+    ctxFS.beginPath();
+    ctxFS.moveTo(gx, llY(0.215));
+    ctxFS.lineTo(gx, llY(0.135));
+    ctxFS.stroke();
+    ctxFB.strokeStyle = 'rgba(78,78,78,0.44)';
+    ctxFB.lineWidth = 2.8;
     ctxFB.beginPath();
-    ctxFB.moveTo(gx, 224);
-    ctxFB.lineTo(gx, 236);
+    ctxFB.moveTo(gx, llY(0.215));
+    ctxFB.lineTo(gx, llY(0.135));
     ctxFB.stroke();
   }
 
-  ctxF.restore();
-  ctxFB.restore();
+  // Clone photorealistic skin into cFace (for 314 distant street pedestrians) and paint EXACT-aligned almond eyes!
+  const [cFace, ctxF] = makeCanvas(FACE_W, FACE_H);
+  ctxF.drawImage(cFaceSkin, 0, 0);
+  for (const s of [-1, 1]) {
+    const ex = llX(s * 0.365);
+    const ey = llY(0.032);
+    ctxF.save();
+    ctxF.beginPath();
+    ctxF.moveTo(ex - s * 36, ey + 2);
+    ctxF.quadraticCurveTo(ex, ey - 19, ex + s * 38, ey + 1);
+    ctxF.quadraticCurveTo(ex, ey + 17, ex - s * 36, ey + 2);
+    ctxF.closePath();
+    ctxF.clip();
+
+    const scleraGrad = ctxF.createLinearGradient(ex, ey - 18, ex, ey + 16);
+    scleraGrad.addColorStop(0, '#c6c0bc');
+    scleraGrad.addColorStop(0.28, '#faf8f5');
+    scleraGrad.addColorStop(0.85, '#f2ede8');
+    scleraGrad.addColorStop(1, '#d8d0ca');
+    ctxF.fillStyle = scleraGrad;
+    ctxF.fillRect(ex - 42, ey - 22, 84, 44);
+
+    // Pink inner tear duct caruncle
+    ctxF.fillStyle = 'rgba(204,114,108,0.72)';
+    ctxF.beginPath();
+    ctxF.arc(ex - s * 31, ey + 2.5, 6.2, 0, Math.PI * 2);
+    ctxF.fill();
+
+    // Limbal ring + striated iris + pupil + catchlight
+    ctxF.fillStyle = '#181a1e';
+    ctxF.beginPath();
+    ctxF.arc(ex, ey, 16.5, 0, Math.PI * 2);
+    ctxF.fill();
+    const irisGrad = ctxF.createRadialGradient(ex, ey, 3.5, ex, ey, 14.8);
+    irisGrad.addColorStop(0, '#627c90');
+    irisGrad.addColorStop(0.55, '#466074');
+    irisGrad.addColorStop(0.88, '#263440');
+    irisGrad.addColorStop(1, '#161c22');
+    ctxF.fillStyle = irisGrad;
+    ctxF.beginPath();
+    ctxF.arc(ex, ey, 14.8, 0, Math.PI * 2);
+    ctxF.fill();
+    ctxF.fillStyle = '#08090c';
+    ctxF.beginPath();
+    ctxF.arc(ex, ey, 6.8, 0, Math.PI * 2);
+    ctxF.fill();
+    ctxF.fillStyle = 'rgba(255,255,255,0.95)';
+    ctxF.beginPath();
+    ctxF.arc(ex - 4.5, ey - 4.5, 3.4, 0, Math.PI * 2);
+    ctxF.fill();
+    ctxF.restore();
+
+    ctxF.strokeStyle = 'rgba(20,13,11,0.90)';
+    ctxF.lineWidth = 4.6;
+    ctxF.beginPath();
+    ctxF.moveTo(ex - s * 36, ey + 2);
+    ctxF.quadraticCurveTo(ex, ey - 19, ex + s * 38, ey + 1);
+    ctxF.stroke();
+  }
 
   // =========================================================================
   // SILKY ANISOTROPIC MULTI-STRAND HAIR TEXTURE + BUMP MAP (512x512)
@@ -1979,9 +2052,15 @@ function buildUtilitySprites(anisotropy: number) {
   const pedClothingBump = new THREE.CanvasTexture(cClothB);
   pedClothingBump.wrapS = pedClothingBump.wrapT = THREE.RepeatWrapping;
   pedClothingBump.anisotropy = anisotropy;
+  const pedClothingRoughness = new THREE.CanvasTexture(cClothR);
+  pedClothingRoughness.wrapS = pedClothingRoughness.wrapT = THREE.RepeatWrapping;
+  pedClothingRoughness.anisotropy = anisotropy;
   const pedFaceMap = new THREE.CanvasTexture(cFace);
   pedFaceMap.colorSpace = THREE.SRGBColorSpace;
   pedFaceMap.anisotropy = anisotropy;
+  const pedFaceSkinMap = new THREE.CanvasTexture(cFaceSkin);
+  pedFaceSkinMap.colorSpace = THREE.SRGBColorSpace;
+  pedFaceSkinMap.anisotropy = anisotropy;
   const pedFaceBump = new THREE.CanvasTexture(cFaceB);
   pedFaceBump.anisotropy = anisotropy;
   const pedHairMap = new THREE.CanvasTexture(cHair);
@@ -2005,7 +2084,9 @@ function buildUtilitySprites(anisotropy: number) {
     puddleMap,
     pedClothingMap,
     pedClothingBump,
+    pedClothingRoughness,
     pedFaceMap,
+    pedFaceSkinMap,
     pedFaceBump,
     pedHairMap,
     pedHairBump,
@@ -2306,7 +2387,9 @@ export function createTextureLibrary(renderer: THREE.WebGLRenderer): TextureLibr
     util.puddleMap,
     util.pedClothingMap,
     util.pedClothingBump,
+    util.pedClothingRoughness,
     util.pedFaceMap,
+    util.pedFaceSkinMap,
     util.pedFaceBump,
     util.pedHairMap,
     util.pedHairBump,
@@ -2352,7 +2435,9 @@ export function createTextureLibrary(renderer: THREE.WebGLRenderer): TextureLibr
     puddleMap: util.puddleMap,
     pedClothingMap: util.pedClothingMap,
     pedClothingBump: util.pedClothingBump,
+    pedClothingRoughness: util.pedClothingRoughness,
     pedFaceMap: util.pedFaceMap,
+    pedFaceSkinMap: util.pedFaceSkinMap,
     pedFaceBump: util.pedFaceBump,
     pedHairMap: util.pedHairMap,
     pedHairBump: util.pedHairBump,

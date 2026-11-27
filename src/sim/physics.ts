@@ -654,6 +654,19 @@ export class IcyVehiclePhysics {
     this.heaveVel += ((bumpTarget - s.heave) * 62 - this.heaveVel * 8.6) * clampedDt;
     s.heave = Math.max(-0.26, Math.min(0.28, s.heave + this.heaveVel * clampedDt));
 
+    // Prevent player car bumpers, sills, or fenders from EVER clipping below ground during extreme pitch/roll!
+    const tiltFloorLift = Math.max(
+      0,
+      1.04 * Math.abs(Math.sin(s.roll)) * 0.78 +
+        2.38 * Math.abs(Math.sin(s.pitch)) * 0.56 -
+        0.12 -
+        Math.min(0, s.heave)
+    );
+    if (s.y < groundY + tiltFloorLift) {
+      s.y = groundY + tiltFloorLift;
+      if (s.vy < 0) s.vy = 0;
+    }
+
     s.isBraking = braking;
     s.isReversing = reversing;
     s.wheelSpinDelta = (s.forwardSpeed * clampedDt) / 0.36;

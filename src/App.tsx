@@ -57,8 +57,12 @@ export default function App() {
     rpm: 860,
     health: 100,
     surface: 'asphalt',
-    district: 'Central Reliquary Roundabout',
+    district: 'D2 · Central Reliquary & Cathedral Core',
+    roadLabel: 'RD-05 · Reliquary Ring Boulevard',
     metroHint: '',
+    interactPrompt: '',
+    actionToast: '',
+    gridPowerOnline: true,
     timeOfDay: 0.5,
     headlights: 'low',
     cameraPreset: 'chase',
@@ -185,15 +189,23 @@ export default function App() {
         className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
       />
 
-      {/* TOP-LEFT: Ultra-Minimal Unboxed Typographic District & Time Readout */}
+      {/* TOP-LEFT: Ultra-Minimal Unboxed Typographic Road (RD-XX), District (D1-D10) & Time Readout */}
       <div className="pointer-events-none fixed top-5 left-6 z-10 flex flex-col gap-0.5">
         <div className="text-sm font-semibold tracking-wide text-slate-100 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
           {telemetry.trainMode
-            ? `Perimeter Metro · ${telemetry.trainCurrentStation || telemetry.district}`
+            ? `Archipelago Metro · ${telemetry.trainCurrentStation || telemetry.district}`
             : telemetry.walkMode
             ? `On Foot · ${telemetry.district}`
             : telemetry.district}
         </div>
+        {!telemetry.trainMode && telemetry.roadLabel && (
+          <div className="text-xs font-mono-hud tracking-wide text-amber-300/95 drop-shadow-[0_1px_5px_rgba(0,0,0,0.95)]">
+            {telemetry.roadLabel}
+            {!telemetry.gridPowerOnline && (
+              <span className="ml-2 text-red-400">· GRID BLACKOUT</span>
+            )}
+          </div>
+        )}
         <div className="flex items-center gap-2 text-xs text-slate-300/90 font-mono-hud drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
           <span>{formatClock(telemetry.timeOfDay)}</span>
           {telemetry.trainMode ? (
@@ -224,6 +236,22 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {/* CENTER-BOTTOM INTERACTABLE PROMPT & ACTION TOAST */}
+      {(telemetry.interactPrompt || telemetry.actionToast) && (
+        <div className="pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2">
+          {telemetry.interactPrompt && (
+            <div className="bg-slate-950/85 border border-amber-400/60 px-4 py-2 text-xs font-mono-hud tracking-wide text-amber-200 shadow-lg backdrop-blur-sm">
+              {telemetry.interactPrompt}
+            </div>
+          )}
+          {telemetry.actionToast && (
+            <div className="bg-slate-950/90 border border-cyan-400/55 px-4 py-2 text-xs font-medium tracking-wide text-cyan-100 shadow-lg backdrop-blur-sm">
+              {telemetry.actionToast}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* TOP-RIGHT: Discreet Controls Hint */}
       <div

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   BUS_STOPS,
   CollisionWorld,
+  getTerrainHeight,
   isNearAnyRoad,
   mulberry32,
   ROADS,
@@ -607,15 +608,37 @@ function getVehicleDimensions(archetype: TrafficArchetype): {
 
 function getVehicleRollSpecs(archetype: TrafficArchetype): {
   bodyH: number;
+  boundHalfW: number;
+  boundHalfL: number;
   cgFactor: number;
 } {
-  if (archetype === 'truck') return { bodyH: 3.05, cgFactor: 1.38 };
-  if (archetype === 'bus') return { bodyH: 3.35, cgFactor: 1.22 };
-  if (archetype === 'van') return { bodyH: 2.02, cgFactor: 1.18 };
-  if (archetype === 'pickup') return { bodyH: 1.72, cgFactor: 1.06 };
-  if (archetype === 'suv') return { bodyH: 1.68, cgFactor: 1.04 };
-  if (archetype === 'coupe') return { bodyH: 1.34, cgFactor: 0.72 };
-  return { bodyH: 1.4, cgFactor: 0.8 };
+  // Exact outer mesh bounds (including cargo boxes, lightbars, bumpers & mirrors) so NO corner ever clips the road
+  if (archetype === 'truck') {
+    return { bodyH: 3.12, boundHalfW: 1.38, boundHalfL: 4.12, cgFactor: 1.38 };
+  }
+  if (archetype === 'bus') {
+    return { bodyH: 3.44, boundHalfW: 1.4, boundHalfL: 5.34, cgFactor: 1.22 };
+  }
+  if (archetype === 'van') {
+    return { bodyH: 2.12, boundHalfW: 1.1, boundHalfL: 2.58, cgFactor: 1.18 };
+  }
+  if (archetype === 'pickup') {
+    return { bodyH: 1.8, boundHalfW: 1.08, boundHalfL: 2.64, cgFactor: 1.06 };
+  }
+  if (archetype === 'suv') {
+    return { bodyH: 1.76, boundHalfW: 1.06, boundHalfL: 2.48, cgFactor: 1.04 };
+  }
+  if (archetype === 'patrol' || archetype === 'taxi') {
+    return { bodyH: 1.58, boundHalfW: 1.02, boundHalfL: 2.38, cgFactor: 0.8 };
+  }
+  if (archetype === 'coupe') {
+    return { bodyH: 1.4, boundHalfW: 1.02, boundHalfL: 2.38, cgFactor: 0.72 };
+  }
+  return { bodyH: 1.48, boundHalfW: 1.02, boundHalfL: 2.38, cgFactor: 0.8 };
+}
+
+function getVehicleBaseFloorY(x: number, z: number): number {
+  return Math.max(0.095, getTerrainHeight(x, z) + 0.095);
 }
 
 function computeRollFloorY(
@@ -623,13 +646,23 @@ function computeRollFloorY(
   pitch: number,
   halfW: number,
   halfL: number,
-  bodyH: number
+  bodyH: number,
+  baseFloorY = 0.095
 ): number {
   const cr = Math.cos(roll);
   const sr = Math.abs(Math.sin(roll));
+  const cp = Math.cos(pitch);
   const sp = Math.abs(Math.sin(pitch));
-  // Exact lowest bounding-box corner Y during 3D barrel-roll + pitch so vehicles rest flush on wet asphalt
-  return 0.095 + halfW * sr + (cr < 0 ? -bodyH * cr : 0) + halfL * sp * 0.36;
+  // Exact YXZ (Ry * Rx * Rz) world-Y minimum across all 8 bounding-box corners
+  // spanning lx in [-halfW, +halfW], ly in [0, bodyH], lz in [-halfL, +halfL]:
+  //   y(lx, ly, lz) = lx*(sin(roll)*cos(pitch)) + ly*(cos(roll)*cos(pitch)) - lz*sin(pitch)
+  const yAxisY = cr * cp;
+  const lowestLocalY =
+    -halfW * sr * Math.abs(cp) +
+    (yAxisY < 0 ? bodyH * yAxisY : 0) -
+    halfL * sp;
+  const tiltMargin = Math.min(1, sr + sp + Math.max(0, 1 - yAxisY)) * 0.03;
+  return baseFloorY - lowestLocalY + tiltMargin;
 }
 
 function createTrafficTailHaloMat(): THREE.ShaderMaterial {
@@ -1764,7 +1797,15 @@ export function buildTrafficSystem(
           a.knockPitchVel = 0;
           a.knockVx *= Math.exp(-6.0 * dt);
           a.knockVz *= Math.exp(-6.0 * dt);
-          a.knockY = computeRollFloorY(a.knockRoll, a.knockPitch, a.halfW, a.halfL, specs.bodyH);
+          const rightBaseY = getVehicleBaseFloorY(a.x, a.z);
+          a.knockY = computeRollFloorY(
+            a.knockRoll,
+            a.knockPitch,
+            specs.boundHalfW,
+            specs.boundHalfL,
+            specs.bodyH,
+            rightBaseY
+          );
           a.group.position.set(a.x, a.knockY, a.z);
           a.group.rotation.set(a.knockPitch, a.heading, a.knockRoll);
           const hazOn = Math.sin(elapsed * 16.0) > 0;
@@ -1776,14 +1817,14 @@ export function buildTrafficSystem(
             a.knockTimer = 0;
             a.knockVx = 0;
             a.knockVz = 0;
-            a.knockY = 0.095;
+            a.knockY = rightBaseY;
             a.knockVy = 0;
             a.knockYawVel = 0;
             a.knockPitch = 0;
             a.knockPitchVel = 0;
             a.knockRoll = 0;
             a.knockRollVel = 0;
-            a.group.position.set(a.x, 0.095, a.z);
+            a.group.position.set(a.x, rightBaseY, a.z);
             a.group.rotation.set(0, a.heading, 0);
             reattachToNearestSegment(a);
           }
@@ -1798,16 +1839,18 @@ export function buildTrafficSystem(
         a.knockVy -= 20.5 * dt;
         a.knockY += a.knockVy * dt;
         a.knockRoll += a.knockRollVel * dt;
-        a.knockPitch += a.knockPitchVel * dt;
+        a.knockPitch = THREE.MathUtils.clamp(a.knockPitch + a.knockPitchVel * dt, -0.58, 0.58);
 
+        const baseFloorY = getVehicleBaseFloorY(a.x, a.z);
         const floorY = computeRollFloorY(
           a.knockRoll,
           a.knockPitch,
-          a.halfW,
-          a.halfL,
-          specs.bodyH
+          specs.boundHalfW,
+          specs.boundHalfL,
+          specs.bodyH,
+          baseFloorY
         );
-        const grounded = a.knockY <= floorY + 0.02;
+        const grounded = a.knockY <= floorY + 0.03;
 
         if (a.knockY <= floorY) {
           a.knockY = floorY;
@@ -1840,7 +1883,6 @@ export function buildTrafficSystem(
 
         // Pitch suspension/gravity damping
         a.knockPitchVel += (-a.knockPitch * 16.0 - a.knockPitchVel * 5.8) * dt;
-        a.knockPitch = THREE.MathUtils.clamp(a.knockPitch, -0.58, 0.58);
 
         // Roll torque: two-wheel heels snap back onto suspension; true tumbles settle onto nearest 90° face!
         if (!a.tumbleActive) {
@@ -1890,6 +1932,18 @@ export function buildTrafficSystem(
         const displayRoll = a.tumbleActive
           ? a.knockRoll
           : a.knockRoll + a.knockYawVel * 0.032;
+        const finalBaseY = getVehicleBaseFloorY(a.x, a.z);
+        const displayFloorY = computeRollFloorY(
+          displayRoll,
+          a.knockPitch,
+          specs.boundHalfW,
+          specs.boundHalfL,
+          specs.bodyH,
+          finalBaseY
+        );
+        if (a.knockY < displayFloorY) {
+          a.knockY = displayFloorY;
+        }
         a.group.position.set(a.x, a.knockY, a.z);
         a.group.rotation.set(a.knockPitch, a.heading, displayRoll);
         a.brakeMat.emissiveIntensity = 3.2;
@@ -1918,14 +1972,14 @@ export function buildTrafficSystem(
               a.knockTimer = 0;
               a.knockVx = 0;
               a.knockVz = 0;
-              a.knockY = 0.095;
+              a.knockY = finalBaseY;
               a.knockVy = 0;
               a.knockYawVel = 0;
               a.knockPitch = 0;
               a.knockPitchVel = 0;
               a.knockRoll = 0;
               a.knockRollVel = 0;
-              a.group.position.set(a.x, 0.095, a.z);
+              a.group.position.set(a.x, finalBaseY, a.z);
               a.group.rotation.set(0, a.heading, 0);
               reattachToNearestSegment(a);
             }
@@ -1934,14 +1988,14 @@ export function buildTrafficSystem(
           a.knockTimer = 0;
           a.knockVx = 0;
           a.knockVz = 0;
-          a.knockY = 0.095;
+          a.knockY = finalBaseY;
           a.knockVy = 0;
           a.knockYawVel = 0;
           a.knockPitch = 0;
           a.knockPitchVel = 0;
           a.knockRoll = 0;
           a.knockRollVel = 0;
-          a.group.position.set(a.x, 0.095, a.z);
+          a.group.position.set(a.x, finalBaseY, a.z);
           a.group.rotation.set(0, a.heading, 0);
           reattachToNearestSegment(a);
         }
@@ -2366,9 +2420,36 @@ export function buildTrafficSystem(
               a.dwellTimer = Math.max(a.dwellTimer, 0.35);
             }
           }
+          const pHitSpecs = getVehicleRollSpecs(p.archetype);
+          const pMinY = computeRollFloorY(
+            p.roll,
+            p.pitch,
+            pHitSpecs.boundHalfW,
+            pHitSpecs.boundHalfL,
+            pHitSpecs.bodyH,
+            getVehicleBaseFloorY(p.x, p.z)
+          );
+          if (p.y < pMinY) p.y = pMinY;
           p.group.position.set(p.x, p.y, p.z);
           p.group.rotation.set(p.pitch, p.heading, p.roll);
-          a.group.position.set(a.x, a.knockTimer > 0 || a.tumbleActive ? a.knockY : 0.095, a.z);
+
+          const aHitSpecs = getVehicleRollSpecs(a.archetype);
+          const aBaseY = getVehicleBaseFloorY(a.x, a.z);
+          if (a.knockTimer > 0 || a.tumbleActive) {
+            const aMinY = computeRollFloorY(
+              a.knockRoll,
+              a.knockPitch,
+              aHitSpecs.boundHalfW,
+              aHitSpecs.boundHalfL,
+              aHitSpecs.bodyH,
+              aBaseY
+            );
+            if (a.knockY < aMinY) a.knockY = aMinY;
+            a.group.position.set(a.x, a.knockY, a.z);
+            a.group.rotation.set(a.knockPitch, a.heading, a.knockRoll);
+          } else {
+            a.group.position.set(a.x, aBaseY, a.z);
+          }
         }
       }
     }
@@ -2389,10 +2470,18 @@ export function buildTrafficSystem(
       p.vy -= 21.0 * dt;
       p.y += p.vy * dt;
       p.roll += p.rollVel * dt;
-      p.pitch += p.pitchVel * dt;
+      p.pitch = THREE.MathUtils.clamp(p.pitch + p.pitchVel * dt, -0.55, 0.55);
 
-      const pFloorY = computeRollFloorY(p.roll, p.pitch, p.halfW, p.halfL, pSpecs.bodyH);
-      const pGrounded = p.y <= pFloorY + 0.02;
+      const pBaseFloorY = getVehicleBaseFloorY(p.x, p.z);
+      const pFloorY = computeRollFloorY(
+        p.roll,
+        p.pitch,
+        pSpecs.boundHalfW,
+        pSpecs.boundHalfL,
+        pSpecs.bodyH,
+        pBaseFloorY
+      );
+      const pGrounded = p.y <= pFloorY + 0.03;
 
       if (p.y <= pFloorY) {
         p.y = pFloorY;
@@ -2417,7 +2506,6 @@ export function buildTrafficSystem(
       p.yawVel *= Math.exp((pGrounded ? -3.2 : -0.7) * dt);
 
       p.pitchVel += (-p.pitch * 16.0 - p.pitchVel * 5.8) * dt;
-      p.pitch = THREE.MathUtils.clamp(p.pitch, -0.55, 0.55);
 
       if (!p.tumbleActive) {
         p.rollVel += (-p.roll * 20.0 - p.rollVel * 5.5) * dt;
@@ -2476,11 +2564,31 @@ export function buildTrafficSystem(
             q.vz -= nz * jImp * invQ;
             q.yawVel += (Math.random() - 0.5) * Math.min(2.5, Math.abs(rvn) * 0.2);
           }
+          const qSpecs = getVehicleRollSpecs(q.archetype);
+          const qFloorY = computeRollFloorY(
+            q.roll,
+            q.pitch,
+            qSpecs.boundHalfW,
+            qSpecs.boundHalfL,
+            qSpecs.bodyH,
+            getVehicleBaseFloorY(q.x, q.z)
+          );
+          if (q.y < qFloorY) q.y = qFloorY;
           q.group.position.set(q.x, q.y, q.z);
           q.group.rotation.set(q.pitch, q.heading, q.roll);
         }
       }
 
+      const finalPBaseY = getVehicleBaseFloorY(p.x, p.z);
+      const finalPFloorY = computeRollFloorY(
+        p.roll,
+        p.pitch,
+        pSpecs.boundHalfW,
+        pSpecs.boundHalfL,
+        pSpecs.bodyH,
+        finalPBaseY
+      );
+      if (p.y < finalPFloorY) p.y = finalPFloorY;
       p.group.position.set(p.x, p.y, p.z);
       p.group.rotation.set(p.pitch, p.heading, p.roll);
 
@@ -2506,7 +2614,14 @@ export function buildTrafficSystem(
         p.pitchVel = 0;
         p.roll = nearestRestRoll;
         p.rollVel = 0;
-        p.y = computeRollFloorY(p.roll, 0, p.halfW, p.halfL, pSpecs.bodyH);
+        p.y = computeRollFloorY(
+          p.roll,
+          0,
+          pSpecs.boundHalfW,
+          pSpecs.boundHalfL,
+          pSpecs.bodyH,
+          finalPBaseY
+        );
         p.group.position.set(p.x, p.y, p.z);
         p.group.rotation.set(0, p.heading, p.roll);
         p.sleeping = true;
@@ -2754,7 +2869,17 @@ export function buildTrafficSystem(
             }
 
             a.speed = 0;
+            const hitFloorY = computeRollFloorY(
+              a.knockRoll,
+              a.knockPitch,
+              specs.boundHalfW,
+              specs.boundHalfL,
+              specs.bodyH,
+              getVehicleBaseFloorY(a.x, a.z)
+            );
+            if (a.knockY < hitFloorY) a.knockY = hitFloorY;
             a.group.position.set(a.x, a.knockY, a.z);
+            a.group.rotation.set(a.knockPitch, a.heading, a.knockRoll);
           } else {
             a.speed = 0;
             a.dwellTimer = Math.max(a.dwellTimer, 1.0);
@@ -2859,6 +2984,16 @@ export function buildTrafficSystem(
           outHitFront = res.bestFront;
           outIsParked = true;
         }
+        const pSyncSpecs = getVehicleRollSpecs(p.archetype);
+        const pSyncFloorY = computeRollFloorY(
+          p.roll,
+          p.pitch,
+          pSyncSpecs.boundHalfW,
+          pSyncSpecs.boundHalfL,
+          pSyncSpecs.bodyH,
+          getVehicleBaseFloorY(p.x, p.z)
+        );
+        if (p.y < pSyncFloorY) p.y = pSyncFloorY;
         p.group.position.set(p.x, p.y, p.z);
         p.group.rotation.set(p.pitch, p.heading, p.roll);
       }

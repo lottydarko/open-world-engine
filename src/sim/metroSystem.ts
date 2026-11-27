@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {
   CollisionWorld,
+  getTerrainHeight,
   isNearAnyRoad,
-  METRO_LOOP_POINTS,
+  METRO_LOOP_POINTS_3D,
   METRO_STATIONS,
   METRO_TRACK_HEIGHT,
   MetroStationSpec,
@@ -14,6 +15,14 @@ import {
   createRiggedHuman,
   HumanRig,
 } from './humanCharacter';
+import {
+  ArchipelagoCallbacks,
+  InteriorRegistry,
+} from './interiors/interiorRegistry';
+import {
+  buildStationComplex,
+  StationNPCEntry,
+} from './interiors/stationComplexBuilder';
 
 export interface OperatedTrainState {
   active: boolean;
@@ -316,17 +325,19 @@ function createMetroCarMesh(
 
 export function buildMetroSystem(
   textures: TextureLibrary,
-  collisionWorld: CollisionWorld
+  collisionWorld: CollisionWorld,
+  registry?: InteriorRegistry,
+  callbacks?: ArchipelagoCallbacks
 ): MetroSystemHandles {
   const root = new THREE.Group();
 
-  // Closed Perimeter Coastal Ring Catmull-Rom Spline running STRICTLY AROUND THE ISLAND!
-  const splinePts = METRO_LOOP_POINTS.map(
-    (p) => new THREE.Vector3(p.x, METRO_TRACK_HEIGHT, p.z)
+  // Closed 3D Grand Archipelago Underground-to-Surface Subway Spline (+6.5m/+9.2m viaducts -> -9.5m tunnels!)
+  const splinePts = METRO_LOOP_POINTS_3D.map(
+    (p) => new THREE.Vector3(p.x, p.y, p.z)
   );
   const trackCurve = new THREE.CatmullRomCurve3(splinePts, true, 'catmullrom', 0.35);
-  const trackTotalLenM = trackCurve.getLength(); // ~4600 meters around perimeter
-  const trackSamples = 320;
+  const trackTotalLenM = trackCurve.getLength();
+  const trackSamples = 420;
 
   // =========================================================================
   // 1. PERIMETER ELEVATED CONCRETE VIADUCT, RAILS & ROAD-SAFE SUPPORT PIERS
@@ -413,38 +424,104 @@ export function buildMetroSystem(
   railGeo.computeVertexNormals();
   root.add(new THREE.Mesh(railGeo, railSteelMat));
 
-  // Road-safe viaduct support piers
-  const validPierTransforms: { x: number; z: number; rotY: number }[] = [];
-  const candidatePiers = 88;
+  // Road-safe viaduct support piers (ONLY on elevated above-ground viaduct sections, skipping Gate 12 bridge mid-span!)
+  const validPierTransforms: { x: number; y: number; z: number; rotY: number; h: number }[] = [];
+  const candidatePiers = 128;
   for (let i = 0; i < candidatePiers; i++) {
     const u = i / candidatePiers;
     trackCurve.getPointAt(u, pt);
     trackCurve.getTangentAt(u, tan);
+    if (pt.y < 2.2) continue;
+    if (pt.x > 525 && pt.x < 945 && Math.abs(pt.z - 102) < 24) continue;
     if (isNearAnyRoad(pt.x, pt.z, 6.5)) continue;
-    validPierTransforms.push({ x: pt.x, z: pt.z, rotY: Math.atan2(tan.x, tan.z) });
+    const gY = Math.min(0, getTerrainHeight(pt.x, pt.z));
+    const h = Math.max(2.5, pt.y - gY + 1.5);
+    validPierTransforms.push({ x: pt.x, y: pt.y, z: pt.z, rotY: Math.atan2(tan.x, tan.z), h });
   }
 
   const pierInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1.85, METRO_TRACK_HEIGHT + 2.2, 1.85),
+    new THREE.BoxGeometry(1.85, 1.0, 1.85),
     concreteMat,
-    validPierTransforms.length
+    Math.max(1, validPierTransforms.length)
   );
   const dummy = new THREE.Object3D();
   for (let i = 0; i < validPierTransforms.length; i++) {
     const vp = validPierTransforms[i];
-    dummy.position.set(vp.x, (METRO_TRACK_HEIGHT - 2.4) * 0.5, vp.z);
+    dummy.position.set(vp.x, vp.y - vp.h * 0.5 - 0.6, vp.z);
     dummy.rotation.set(0, vp.rotY, 0);
+    dummy.scale.set(1, vp.h, 1);
     dummy.updateMatrix();
     pierInst.setMatrixAt(i, dummy.matrix);
-    collisionWorld.addBox(vp.x, vp.z, 2.0, 2.0, vp.rotY);
+    if (vp.y < 14) collisionWorld.addBox(vp.x, vp.z, 2.0, 2.0, vp.rotY);
   }
   pierInst.instanceMatrix.needsUpdate = true;
   pierInst.computeBoundingSphere();
   root.add(pierInst);
 
   // =========================================================================
-  // 2. SIX ARCHITECTURAL PERIMETER METRO STATIONS (Warm Coffered Halls, Ticket Booths,
-  //    Waiting Benches, Uniformed Station Workers & Platform Commuters!)
+  // 1B. LIT UNDERGROUND CONCRETE SUBWAY TUNNEL RIBS, CEILING STRIPS & PORTAL ARCHES!
+  // =========================================================================
+  const tunnelRingMats = new THREE.MeshStandardMaterial({
+    map: textures.concreteWeatheredMap,
+    bumpMap: textures.concreteBump,
+    bumpScale: 0.08,
+    color: '#3c434d',
+    roughness: 0.88,
+  });
+  const tunnelBeaconMat = new THREE.MeshStandardMaterial({
+    color: '#ff2436',
+    emissive: new THREE.Color('#ff1e2d'),
+    emissiveIntensity: 2.0,
+    roughness: 0.25,
+  });
+
+  const tunnelSamples: { x: number; y: number; z: number; yaw: number; pitch: number; isPortal: boolean }[] = [];
+  const totalTunnelCheck = 260;
+  let prevUnderground = false;
+  for (let i = 0; i < totalTunnelCheck; i++) {
+    const u = i / totalTunnelCheck;
+    trackCurve.getPointAt(u, pt);
+    trackCurve.getTangentAt(u, tan).normalize();
+    const under = pt.y < 1.1;
+    const isPortal = under !== prevUnderground;
+    if (under || isPortal) {
+      const yaw = Math.atan2(tan.x, tan.z);
+      const pitch = -Math.asin(THREE.MathUtils.clamp(tan.y, -0.5, 0.5));
+      tunnelSamples.push({ x: pt.x, y: pt.y, z: pt.z, yaw, pitch, isPortal });
+    }
+    prevUnderground = under;
+  }
+
+  if (tunnelSamples.length > 0) {
+    const archGeo = new THREE.TorusGeometry(4.45, 0.58, 6, 12, Math.PI);
+    const tunnelArchInst = new THREE.InstancedMesh(archGeo, tunnelRingMats, tunnelSamples.length);
+    const tunnelLampInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.45, 0.18, 1.4),
+      tunnelBeaconMat,
+      tunnelSamples.length
+    );
+    for (let i = 0; i < tunnelSamples.length; i++) {
+      const ts = tunnelSamples[i];
+      dummy.position.set(ts.x, ts.y + 0.5, ts.z);
+      dummy.rotation.set(ts.pitch, ts.yaw, 0);
+      const s = ts.isPortal ? 1.25 : 1.0;
+      dummy.scale.set(s, s, ts.isPortal ? 2.6 : 1.8);
+      dummy.updateMatrix();
+      tunnelArchInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(ts.x, ts.y + 4.45, ts.z);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      tunnelLampInst.setMatrixAt(i, dummy.matrix);
+    }
+    tunnelArchInst.instanceMatrix.needsUpdate = true;
+    tunnelLampInst.instanceMatrix.needsUpdate = true;
+    root.add(tunnelArchInst, tunnelLampInst);
+  }
+
+  // =========================================================================
+  // 2. EIGHT COMPLEX MULTI-ZONE TRAIN STATIONS (STN-1..STN-8, 36m x 24m)
+  //    Warm Coffered Platforms + Enterable Coffee Areas (КАФЕ) & Waiting Halls!
   // =========================================================================
   const stationPositions: {
     spec: MetroStationSpec;
@@ -453,8 +530,9 @@ export function buildMetroSystem(
     tan: THREE.Vector3;
   }[] = [];
   const stationInfos: MetroStationRuntimeInfo[] = [];
-  const stationHasTrainFlags: boolean[] = [false, false, false, false, false, false];
+  const stationHasTrainFlags: boolean[] = METRO_STATIONS.map(() => false);
   const stationLightMats: THREE.MeshStandardMaterial[] = [];
+  const complexStationNpcs: StationNPCEntry[] = [];
 
   interface StationRiggedActor {
     rig: HumanRig;
@@ -724,9 +802,9 @@ export function buildMetroSystem(
       phase: sIdx * 2.1 + 0.7,
     });
 
-    // 3. Seated Commuters waiting on the sculpted wooden platform benches (reading newspaper / phone)!
+    // 3. Seated Commuters waiting on the sculpted wooden platform benches (mostly phones + newspapers!)
     const benchCoords = [-13.3, -11.9, 11.8, 13.2];
-    const benchActs: CommuterActivityType[] = ['newspaper', 'phone', 'newspaper', 'none'];
+    const benchActs: CommuterActivityType[] = ['phone', 'newspaper', 'phone', 'phone'];
     for (let b = 0; b < benchCoords.length; b++) {
       const bz = benchCoords[b];
       const sitter = createRiggedHuman(
@@ -748,8 +826,8 @@ export function buildMetroSystem(
       });
     }
 
-    // 4. Standing Platform Commuters waiting near doorways (phone scrollers, smokers, impatient watchers!)
-    const waiterActs: CommuterActivityType[] = ['phone', 'cigarette', 'none', 'cigarette', 'phone'];
+    // 4. Standing Platform Commuters waiting near doorways (heavy phone scrollers, smokers & watchers!)
+    const waiterActs: CommuterActivityType[] = ['phone', 'cigarette', 'phone', 'phone', 'none'];
     for (let w = 0; w < 5; w++) {
       const wz = -10.2 + w * 5.2;
       const waiter = createRiggedHuman(
@@ -772,9 +850,10 @@ export function buildMetroSystem(
     }
 
     // =======================================================================
-    // STREET-LEVEL METRO ENTRANCE PAVILION + ESCALATOR BRIDGE + OPEN STREET DOORWAY!
+    // STREET-LEVEL METRO ENTRANCE PAVILION + ESCALATOR BRIDGE + 36m x 24m COMPLEX STATION HALL!
     // =======================================================================
     const entLocalX = sideSign * 14.2;
+    const isUndergroundSt = st.zoneKind === 'underground' || st.zoneKind === 'subsurface';
     const groundOffsetY = -sPos.y;
     const entGlassMat = new THREE.MeshStandardMaterial({
       color: '#1b3146',
@@ -785,58 +864,76 @@ export function buildMetroSystem(
       roughness: 0.16,
     });
 
-    const lobbyBase = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.35, 12.0), stationFloorMat);
-    lobbyBase.position.set(entLocalX, groundOffsetY + 0.175, 0);
-    stGroup.add(lobbyBase);
+    if (!isUndergroundSt && sPos.y > 2.2) {
+      const lobbyBase = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.35, 12.0), stationFloorMat);
+      lobbyBase.position.set(entLocalX, groundOffsetY + 0.175, 0);
+      stGroup.add(lobbyBase);
 
-    const lobbyRoof = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.42, 12.6), canopyMat);
-    lobbyRoof.position.set(entLocalX, groundOffsetY + 4.2, 0);
-    stGroup.add(lobbyRoof);
+      const lobbyRoof = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.42, 12.6), canopyMat);
+      lobbyRoof.position.set(entLocalX, groundOffsetY + 4.2, 0);
+      stGroup.add(lobbyRoof);
 
-    // Side glass walls + split street-side glass wings leaving a wide 3.6m open walk-out doorway!
-    for (const sideZ of [-5.6, 5.6]) {
-      const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(7.0, 3.7, 0.14), entGlassMat);
-      sideGlass.position.set(entLocalX, groundOffsetY + 2.15, sideZ);
-      stGroup.add(sideGlass);
+      for (const sideZ of [-5.6, 5.6]) {
+        const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(7.0, 3.7, 0.14), entGlassMat);
+        sideGlass.position.set(entLocalX, groundOffsetY + 2.15, sideZ);
+        stGroup.add(sideGlass);
+      }
+      for (const wingZ of [-3.7, 3.7]) {
+        const frontWing = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.7, 3.8), entGlassMat);
+        frontWing.position.set(entLocalX + sideSign * 3.5, groundOffsetY + 2.15, wingZ);
+        stGroup.add(frontWing);
+      }
+      const doorLint = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.9, 3.6), canopyMat);
+      doorLint.position.set(entLocalX + sideSign * 3.5, groundOffsetY + 3.55, 0);
+      stGroup.add(doorLint);
+
+      for (let tz = -3.0; tz <= 3.0; tz += 1.5) {
+        const gate = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.05, 0.24), archBrassMat);
+        gate.position.set(entLocalX + 0.8, groundOffsetY + 0.88, tz);
+        stGroup.add(gate);
+      }
+
+      const streetSign = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.15, 7.6), signMat);
+      streetSign.position.set(entLocalX + sideSign * 4.05, groundOffsetY + 3.55, 0);
+      stGroup.add(streetSign);
+
+      const totemPole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 6.2, 8), canopyMat);
+      totemPole.position.set(entLocalX + sideSign * 4.6, groundOffsetY + 3.1, 5.6);
+      stGroup.add(totemPole);
+      const totemCube = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.35, 1.35), redMetroSignMat);
+      totemCube.position.set(entLocalX + sideSign * 4.6, groundOffsetY + 6.4, 5.6);
+      stGroup.add(totemCube);
+
+      const stairBridge = new THREE.Mesh(new THREE.BoxGeometry(11.6, 3.2, 3.8), entGlassMat);
+      stairBridge.position.set(sideSign * 9.8, groundOffsetY + 4.9, 0);
+      stairBridge.rotation.z = sideSign * 0.54;
+      stGroup.add(stairBridge);
+      const stairFloor = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.38, 4.0), stationFloorMat);
+      stairFloor.position.set(sideSign * 9.8, groundOffsetY + 3.45, 0);
+      stairFloor.rotation.z = sideSign * 0.54;
+      stGroup.add(stairFloor);
     }
-    for (const wingZ of [-3.7, 3.7]) {
-      const frontWing = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.7, 3.8), entGlassMat);
-      frontWing.position.set(entLocalX + sideSign * 3.5, groundOffsetY + 2.15, wingZ);
-      stGroup.add(frontWing);
-    }
-    // Doorframe arch headers over open street entrance
-    const doorLint = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.9, 3.6), canopyMat);
-    doorLint.position.set(entLocalX + sideSign * 3.5, groundOffsetY + 3.55, 0);
-    stGroup.add(doorLint);
-
-    // Street-level ticket turnstile row inside pavilion
-    for (let tz = -3.0; tz <= 3.0; tz += 1.5) {
-      const gate = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.05, 0.24), archBrassMat);
-      gate.position.set(entLocalX + 0.8, groundOffsetY + 0.88, tz);
-      stGroup.add(gate);
-    }
-
-    const streetSign = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.15, 7.6), signMat);
-    streetSign.position.set(entLocalX + sideSign * 4.05, groundOffsetY + 3.55, 0);
-    stGroup.add(streetSign);
-
-    const totemPole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 6.2, 8), canopyMat);
-    totemPole.position.set(entLocalX + sideSign * 4.6, groundOffsetY + 3.1, 5.6);
-    stGroup.add(totemPole);
-    const totemCube = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.35, 1.35), redMetroSignMat);
-    totemCube.position.set(entLocalX + sideSign * 4.6, groundOffsetY + 6.4, 5.6);
-    stGroup.add(totemCube);
-
-    const stairBridge = new THREE.Mesh(new THREE.BoxGeometry(11.6, 3.2, 3.8), entGlassMat);
-    stairBridge.position.set(sideSign * 9.8, groundOffsetY + 4.9, 0);
-    stairBridge.rotation.z = sideSign * 0.54;
-    stGroup.add(stairBridge);
-    const stairFloor = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.38, 4.0), stationFloorMat);
-    stairFloor.position.set(sideSign * 9.8, groundOffsetY + 3.45, 0);
-    stairFloor.rotation.z = sideSign * 0.54;
-    stGroup.add(stairFloor);
 
     const stYaw = stGroup.rotation.y;
+
+    // Attach Complex 36m x 24m Enterable Station Hall (Coffee Area КАФЕ + Waiting Hall + Barista + [E] Interactables!)
+    const complex = buildStationComplex(
+      { ...st, x: sPos.x, z: sPos.z, trackY: sPos.y },
+      sIdx,
+      stYaw + Math.PI * 0.5,
+      textures,
+      collisionWorld,
+      registry,
+      callbacks
+    );
+    root.add(complex.group);
+    for (let k = 0; k < complex.npcs.length; k++) {
+      complexStationNpcs.push(complex.npcs[k]);
+    }
+    for (let k = 0; k < complex.emissivePanels.length; k++) {
+      stationLightMats.push(complex.emissivePanels[k]);
+    }
+
     const cosY = Math.cos(stYaw);
     const sinY = Math.sin(stYaw);
     const platLocalX = sideSign * 4.8;
@@ -848,7 +945,7 @@ export function buildMetroSystem(
 
     stationInfos.push({
       id: st.id,
-      name: st.name,
+      name: `${st.code} · ${st.name}`,
       cyrillic: st.cyrillic,
       platWorldX,
       platWorldY: sPos.y + 0.36,
@@ -999,13 +1096,167 @@ export function buildMetroSystem(
     depthWrite: false,
   });
 
-  const cabSignTex = createStationSignTexture('КОЛЬЦЕВАЯ · ЛИНИЯ 1 · АВТОПИЛОТ');
-  const cabSignMat = new THREE.MeshStandardMaterial({
-    map: cabSignTex,
-    emissiveMap: cabSignTex,
-    emissive: new THREE.Color('#ffffff'),
-    emissiveIntensity: 0.98,
+  // =========================================================================
+  // CLASSIC TRANSIT RED DOT-MATRIX SCROLLING LED STOP-NAME TICKER SYSTEM
+  // =========================================================================
+  const LED_W = 1024;
+  const LED_H = 112;
+  const LED_PITCH = 6;
+  const ledCanvas = document.createElement('canvas');
+  ledCanvas.width = LED_W;
+  ledCanvas.height = LED_H;
+  const ledCtx = ledCanvas.getContext('2d')!;
+
+  // Pre-bake perforated dark LED bezel mask with unlit circular red diode matrix (zero per-frame loop!)
+  const ledMaskCanvas = document.createElement('canvas');
+  ledMaskCanvas.width = LED_W;
+  ledMaskCanvas.height = LED_H;
+  const ledMaskCtx = ledMaskCanvas.getContext('2d')!;
+  ledMaskCtx.fillStyle = '#070203';
+  ledMaskCtx.fillRect(0, 0, LED_W, LED_H);
+  ledMaskCtx.globalCompositeOperation = 'destination-out';
+  for (let y = 5; y < LED_H - 4; y += LED_PITCH) {
+    for (let x = 5; x < LED_W - 4; x += LED_PITCH) {
+      ledMaskCtx.beginPath();
+      ledMaskCtx.arc(x, y, 2.25, 0, Math.PI * 2);
+      ledMaskCtx.fill();
+    }
+  }
+  ledMaskCtx.globalCompositeOperation = 'source-over';
+  // Subtle brushed bezel border & top smoked-acrylic glass reflection inside the LED window
+  ledMaskCtx.strokeStyle = 'rgba(28, 12, 14, 0.95)';
+  ledMaskCtx.lineWidth = 6;
+  ledMaskCtx.strokeRect(3, 3, LED_W - 6, LED_H - 6);
+  const ledGlassGrad = ledMaskCtx.createLinearGradient(0, 0, 0, LED_H * 0.42);
+  ledGlassGrad.addColorStop(0, 'rgba(255, 195, 190, 0.09)');
+  ledGlassGrad.addColorStop(1, 'rgba(255, 195, 190, 0.0)');
+  ledMaskCtx.fillStyle = ledGlassGrad;
+  ledMaskCtx.fillRect(6, 6, LED_W - 12, LED_H * 0.42);
+
+  // Subtle unlit dark-red diode substrate drawn beneath lit letters so blank space looks like real LEDs
+  const ledUnlitCanvas = document.createElement('canvas');
+  ledUnlitCanvas.width = LED_W;
+  ledUnlitCanvas.height = LED_H;
+  const ledUnlitCtx = ledUnlitCanvas.getContext('2d')!;
+  ledUnlitCtx.fillStyle = '#090203';
+  ledUnlitCtx.fillRect(0, 0, LED_W, LED_H);
+  ledUnlitCtx.fillStyle = '#240709';
+  for (let y = 5; y < LED_H - 4; y += LED_PITCH) {
+    for (let x = 5; x < LED_W - 4; x += LED_PITCH) {
+      ledUnlitCtx.beginPath();
+      ledUnlitCtx.arc(x, y, 1.85, 0, Math.PI * 2);
+      ledUnlitCtx.fill();
+    }
+  }
+
+  const ledTickerTex = new THREE.CanvasTexture(ledCanvas);
+  ledTickerTex.colorSpace = THREE.SRGBColorSpace;
+  ledTickerTex.minFilter = THREE.LinearFilter;
+  ledTickerTex.magFilter = THREE.LinearFilter;
+  ledTickerTex.generateMipmaps = false;
+
+  const ledTickerMat = new THREE.MeshStandardMaterial({
+    map: ledTickerTex,
+    emissiveMap: ledTickerTex,
+    emissive: new THREE.Color('#ff2216'),
+    emissiveIntensity: 2.15,
+    roughness: 0.22,
+    metalness: 0.14,
   });
+
+  const ledHousingMat = new THREE.MeshStandardMaterial({
+    color: '#0d1016',
+    roughness: 0.42,
+    metalness: 0.62,
+  });
+
+  const ledTrimMat = new THREE.MeshStandardMaterial({
+    color: '#252c36',
+    roughness: 0.34,
+    metalness: 0.72,
+  });
+
+  const createLedTickerHousing = (width: number, height: number): THREE.Group => {
+    const grp = new THREE.Group();
+    const caseDepth = 0.075;
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(width + 0.12, height + 0.08, caseDepth),
+      ledHousingMat
+    );
+    body.position.z = -caseDepth * 0.5;
+    grp.add(body);
+
+    // Top & bottom thin brushed aluminum transit bezel rails
+    for (const sy of [-1, 1]) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.13, 0.016, caseDepth + 0.012),
+        ledTrimMat
+      );
+      rail.position.set(0, sy * (height * 0.5 + 0.036), -caseDepth * 0.45);
+      grp.add(rail);
+    }
+
+    // Glowing scrolling red dot-matrix LED faceplate
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(width, height), ledTickerMat);
+    screen.position.z = 0.004;
+    grp.add(screen);
+    return grp;
+  };
+
+  let ledActiveMsg = '';
+  let ledMsgWidth = 900;
+  let ledScrollPx = 0;
+  let ledTickAccum = 0.1;
+
+  const renderLedTickerFrame = (msg: string, forceRedraw = false) => {
+    if (msg !== ledActiveMsg) {
+      ledActiveMsg = msg;
+      ledCtx.font = '700 66px "Courier New", "Lucida Console", monospace';
+      ledMsgWidth = Math.max(480, Math.ceil(ledCtx.measureText(ledActiveMsg).width));
+      ledScrollPx = 780;
+      forceRedraw = true;
+    }
+    if (!forceRedraw && ledTickAccum < 0.036) return;
+    ledTickAccum = 0;
+
+    // 1. Lay down unlit dark-red LED matrix substrate
+    ledCtx.drawImage(ledUnlitCanvas, 0, 0);
+
+    // 2. Step text diode-column by diode-column (6px pitch) like real public transit LED tickers!
+    const loopSpan = ledMsgWidth + 260;
+    const rawOffset = ((ledScrollPx % loopSpan) + loopSpan) % loopSpan;
+    const steppedX = LED_W - Math.floor(rawOffset / LED_PITCH) * LED_PITCH;
+
+    ledCtx.save();
+    ledCtx.font = '700 66px "Courier New", "Lucida Console", monospace';
+    ledCtx.textBaseline = 'middle';
+
+    // Outer crimson LED bloom pass
+    ledCtx.shadowColor = '#ff0e06';
+    ledCtx.shadowBlur = 16;
+    ledCtx.fillStyle = '#ff2214';
+    ledCtx.fillText(ledActiveMsg, steppedX, LED_H * 0.53);
+    ledCtx.fillText(ledActiveMsg, steppedX + loopSpan, LED_H * 0.53);
+    if (steppedX > 0) {
+      ledCtx.fillText(ledActiveMsg, steppedX - loopSpan, LED_H * 0.53);
+    }
+
+    // Hot red-orange LED core pass for crisp readability from across the car
+    ledCtx.shadowBlur = 4;
+    ledCtx.fillStyle = '#ff6a52';
+    ledCtx.fillText(ledActiveMsg, steppedX, LED_H * 0.53);
+    ledCtx.fillText(ledActiveMsg, steppedX + loopSpan, LED_H * 0.53);
+    if (steppedX > 0) {
+      ledCtx.fillText(ledActiveMsg, steppedX - loopSpan, LED_H * 0.53);
+    }
+    ledCtx.restore();
+
+    // 3. Stamp perforated dot-matrix LED bezel & top acrylic sheen
+    ledCtx.drawImage(ledMaskCanvas, 0, 0);
+    ledTickerTex.needsUpdate = true;
+  };
+
+  renderLedTickerFrame('NEXT STOP: CENTRAL RELIQUARY  •  RING LINE 1  •  PLEASE HOLD HANDRAILS', true);
 
   interface DoorLeafPair {
     left: THREE.Mesh;
@@ -1013,8 +1264,18 @@ export function buildMetroSystem(
     centerZ: number;
   }
 
+  interface StrapHandleAnchor {
+    carIdx: number;
+    railSide: -1 | 1;
+    z: number;
+    pivot: THREE.Group;
+  }
+
   const interiorCars: THREE.Group[] = [];
   const interiorDoorPairs: DoorLeafPair[][] = [[], [], []];
+  const strapAnchors: StrapHandleAnchor[] = [];
+  const STRAP_Z_COORDS = [-5.4, -4.2, -3.0, -1.6, -0.4, 0.8, 2.0, 3.2, 4.4, 5.4];
+  const STRAP_DROP_LEN = 0.49; // 2.94m rail -> 2.45m handle bottom (1.57m above 0.88m floor!)
   const DOOR_ZS = [-3.6, 3.6]; // 2 wide station doorways per car (platform is on -X side)
   const CAR_SPACING_M = 15.6;
 
@@ -1160,31 +1421,49 @@ export function buildMetroSystem(
         rightLeaf.position.set(sx * 1.32, 1.89, dz + 0.46);
         carGrp.add(rightLeaf);
 
-        // Doorway route signboard above door header
-        const routeStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.68, 0.24), cabSignMat);
-        routeStrip.rotation.y = sx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
-        routeStrip.position.set(sx * 1.24, 3.12, dz);
-        carGrp.add(routeStrip);
+        // Classic red dot-matrix scrolling stop-name LED marquee mounted above every doorway header
+        const doorLedBoard = createLedTickerHousing(1.66, 0.21);
+        doorLedBoard.rotation.order = 'YXZ';
+        doorLedBoard.rotation.y = sx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+        doorLedBoard.rotation.x = 0.08;
+        doorLedBoard.position.set(sx * 1.22, 3.09, dz);
+        carGrp.add(doorLedBoard);
 
         if (sx === -1) {
           interiorDoorPairs[c].push({ left: leftLeaf, right: rightLeaf, centerZ: dz });
         }
       }
 
-      // Overhead brushed-steel handrail + hanging commuter grab straps
+      // Overhead brushed-steel handrail + ergonomically low, swinging commuter grab straps
       const grabBar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 13.4, 8), cabRailMat);
       grabBar.rotation.x = Math.PI * 0.5;
       grabBar.position.set(sx * 0.6, 2.94, 0);
       carGrp.add(grabBar);
 
-      for (let sz = -5.6; sz <= 5.6; sz += 1.6) {
-        const strap = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.24, 0.036), cabTrimDarkMat);
-        strap.position.set(sx * 0.6, 2.8, sz);
-        carGrp.add(strap);
-        const loop = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 6, 10), cabRailMat);
+      for (let si = 0; si < STRAP_Z_COORDS.length; si++) {
+        const sz = STRAP_Z_COORDS[si];
+        // Pivot directly on the overhead rail (y=2.94) so straps swing realistically with rail sway!
+        const strapPivot = new THREE.Group();
+        strapPivot.position.set(sx * 0.6, 2.94, sz);
+
+        // Woven nylon strap webbing hanging down from rail to handle ring
+        const strapBand = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.37, 0.034), cabTrimDarkMat);
+        strapBand.position.set(0, -0.195, 0);
+        strapPivot.add(strapBand);
+
+        // Smooth molded commuter grip ring (center at -0.435 => bottom grip bar at -0.49 => y = 2.45m!)
+        const loop = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.013, 10, 18), cabRailMat);
         loop.rotation.y = Math.PI * 0.5;
-        loop.position.set(sx * 0.6, 2.66, sz);
-        carGrp.add(loop);
+        loop.position.set(0, -0.435, 0);
+        strapPivot.add(loop);
+
+        carGrp.add(strapPivot);
+        strapAnchors.push({
+          carIdx: c,
+          railSide: sx as -1 | 1,
+          z: sz,
+          pivot: strapPivot,
+        });
       }
     }
 
@@ -1205,10 +1484,12 @@ export function buildMetroSystem(
       frontHeader.position.set(0, 3.16, 7.18);
       carGrp.add(frontHeader);
 
-      const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.3), cabSignMat);
-      frontSign.rotation.y = Math.PI;
-      frontSign.position.set(0, 3.14, 6.98);
-      carGrp.add(frontSign);
+      const frontLedBoard = createLedTickerHousing(1.88, 0.24);
+      frontLedBoard.rotation.order = 'YXZ';
+      frontLedBoard.rotation.y = Math.PI;
+      frontLedBoard.rotation.x = 0.07;
+      frontLedBoard.position.set(0, 3.09, 6.96);
+      carGrp.add(frontLedBoard);
 
       const consoleGlow = new THREE.Mesh(
         new THREE.BoxGeometry(0.92, 0.06, 0.28),
@@ -1231,6 +1512,14 @@ export function buildMetroSystem(
       const frameTop = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.44, 0.24), cabWallMat);
       frameTop.position.set(0, 3.16, 7.3);
       carGrp.add(frameTop);
+
+      // Classic scrolling red LED stop sign above the front gangway archway (visible down the aisle!)
+      const fwdArchLed = createLedTickerHousing(1.36, 0.2);
+      fwdArchLed.rotation.order = 'YXZ';
+      fwdArchLed.rotation.y = Math.PI;
+      fwdArchLed.rotation.x = 0.07;
+      fwdArchLed.position.set(0, 3.09, 7.15);
+      carGrp.add(fwdArchLed);
     }
 
     // Rear bulkhead: accordion walk-through gangway on Cars 0 & 1, sealed observation window on Car 2!
@@ -1246,6 +1535,13 @@ export function buildMetroSystem(
         rearSide.position.set(sx * 1.06, 2.38, -7.3);
         carGrp.add(rearSide);
       }
+
+      // Rear observation bulkhead scrolling red LED stop marquee facing forward down Car 2
+      const rearLedBoard = createLedTickerHousing(1.88, 0.24);
+      rearLedBoard.rotation.order = 'YXZ';
+      rearLedBoard.rotation.x = 0.07;
+      rearLedBoard.position.set(0, 3.09, -7.15);
+      carGrp.add(rearLedBoard);
     } else {
       for (const sx of [-1, 1]) {
         const frameSide = new THREE.Mesh(new THREE.BoxGeometry(0.68, 2.52, 0.24), cabWallMat);
@@ -1255,6 +1551,13 @@ export function buildMetroSystem(
       const frameTop = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.44, 0.24), cabWallMat);
       frameTop.position.set(0, 3.16, -7.3);
       carGrp.add(frameTop);
+
+      // Classic scrolling red LED stop sign above rear gangway archway facing forward into cabin!
+      const rearArchLed = createLedTickerHousing(1.36, 0.2);
+      rearArchLed.rotation.order = 'YXZ';
+      rearArchLed.rotation.x = 0.07;
+      rearArchLed.position.set(0, 3.09, -7.15);
+      carGrp.add(rearArchLed);
 
       // Accordion rubber bellows vestibule bridging gap to trailing car!
       const bellowsFloor = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.1, 1.25), cabBellowsMat);
@@ -1307,30 +1610,47 @@ export function buildMetroSystem(
 
   interface StandSpot {
     carIdx: number;
+    railSide: -1 | 1;
+    strapZ: number;
+    strapAnchorIdx: number;
     x: number;
     z: number;
     faceX: number;
     occupiedBy: number;
   }
 
+  // Build every standing spot directly paired with an actual overhead hanging strap handle!
+  // Passenger stands at x = railSide * 0.30 facing their own overhead rail (x = railSide * 0.60, +0.30m ahead)!
   const standSpots: StandSpot[] = [];
   for (let c = 0; c < 3; c++) {
-    const spots: [number, number, number][] = [
-      [-0.45, -4.15, 1],
-      [0.45, -3.25, -1],
-      [-0.45, 3.15, 1],
-      [0.45, 4.05, -1],
-      [-0.48, -1.45, 1],
-      [0.48, -0.45, -1],
-      [-0.46, 0.75, 1],
-      [0.46, 1.85, -1],
-      [-0.44, -5.35, 1],
-      [0.44, -5.9, -1],
-      [-0.44, 4.85, 1],
-      [0.44, 5.35, -1],
+    const pairedStraps: [-1 | 1, number][] = [
+      [-1, -4.2],
+      [1, -3.0],
+      [-1, 3.2],
+      [1, 4.4],
+      [-1, -1.6],
+      [1, -0.4],
+      [-1, 0.8],
+      [1, 2.0],
+      [-1, -5.4],
+      [1, -5.4],
+      [-1, 4.4],
+      [1, 5.4],
     ];
-    for (const [sx, sz, fx] of spots) {
-      standSpots.push({ carIdx: c, x: sx, z: sz, faceX: fx, occupiedBy: -1 });
+    for (const [railSide, strapZ] of pairedStraps) {
+      const anchorIdx = strapAnchors.findIndex(
+        (a) => a.carIdx === c && a.railSide === railSide && Math.abs(a.z - strapZ) < 0.05
+      );
+      standSpots.push({
+        carIdx: c,
+        railSide,
+        strapZ,
+        strapAnchorIdx: anchorIdx,
+        x: railSide * 0.30,
+        z: strapZ,
+        faceX: railSide,
+        occupiedBy: -1,
+      });
     }
   }
 
@@ -1357,18 +1677,17 @@ export function buildMetroSystem(
   const passengers: TrainPassenger[] = [];
 
   for (let i = 0; i < PASSENGER_COUNT; i++) {
-    // Rich realistic mix of newspapers, glowing smartphones, cigarettes (near doors/standing) & relaxed commuters
+    // Rich realistic modern commuter mix: ~50% on glowing smartphones, plus newspapers, cigarettes & relaxed riders!
     let activity: CommuterActivityType = 'none';
     if (i < 48) {
       const r = i % 10;
-      if (r === 0 || r === 3 || r === 7) activity = 'newspaper';
-      else if (r === 1 || r === 4 || r === 8) activity = 'phone';
-      else if (r === 6) activity = 'cigarette';
+      if (r === 1 || r === 2 || r === 4 || r === 6 || r === 8) activity = 'phone';
+      else if (r === 0 || r === 5) activity = 'newspaper';
+      else if (r === 9) activity = 'cigarette';
     } else {
       const r = i % 7;
-      if (r === 0 || r === 3) activity = 'phone';
-      else if (r === 1 || r === 5) activity = 'cigarette';
-      else if (r === 4) activity = 'newspaper';
+      if (r === 0 || r === 2 || r === 3 || r === 5) activity = 'phone';
+      else if (r === 1) activity = 'cigarette';
     }
 
     const rig = createRiggedHuman(i + 3, textures, undefined, activity);
@@ -1768,8 +2087,29 @@ export function buildMetroSystem(
     }
 
     const railSway = Math.sin(elapsed * 3.1) * 0.048 * trainSpeedRatio;
-    // Gentle HVAC / open-door draft inside cabin so coats, scarves & hair subtly react!
-    const cabinWind = doorsOpen ? 0.58 : 0.14 + trainSpeedRatio * 0.08;
+    // Animate all hanging overhead commuter straps with subtle train pendulum sway!
+    const baseStrapSway = railSway * 1.65;
+    for (let s = 0; s < strapAnchors.length; s++) {
+      const sa = strapAnchors[s];
+      sa.pivot.rotation.z =
+        baseStrapSway + Math.sin(elapsed * 2.7 + s * 0.9) * 0.025 * (0.3 + trainSpeedRatio);
+    }
+
+    // Gentle HVAC / open-door draft inside cabin so coats, scarves & hair subtly flow like pure fabric!
+    const cabinWind = doorsOpen ? 0.62 : 0.20 + trainSpeedRatio * 0.12;
+    const strapTargetScratch = { x: 0, y: 1.62, z: 0.30 };
+
+    // Track walking player's exact car & local aisle coordinates so standing/strolling riders smoothly make way!
+    const playerStandingInAisle = riderActive && !riderSeated;
+    const playerCarLoc = mapContinuousZToCar(riderWalkZ);
+    const playerCarIdx = playerCarLoc.carIdx;
+    const playerLocalZ = playerCarLoc.localZ;
+
+    const dampAngle = (cur: number, target: number, lambda: number, stepDt: number) => {
+      let diff = ((target - cur + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      return cur + diff * (1 - Math.exp(-lambda * stepDt));
+    };
 
     for (let i = 0; i < passengers.length; i++) {
       const p = passengers[i];
@@ -1792,20 +2132,76 @@ export function buildMetroSystem(
           elapsed,
           phase: p.phase,
           railSway,
-          windStrength: cabinWind * 0.65,
+          windStrength: cabinWind * 0.72,
           variantStyle: p.variantStyle,
         });
       } else if (p.state === 'standing') {
         const spot = standSpots[p.standSlotIdx];
-        p.localX = THREE.MathUtils.damp(p.localX, spot.x, 7, dt);
-        p.localZ = THREE.MathUtils.damp(p.localZ, spot.z, 7, dt);
-        p.yaw = spot.faceX > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+        // Determine which arm grips the overhead strap so passenger stands squarely under their strap!
+        const gripArmSide: -1 | 1 =
+          p.rig.activity === 'phone' || p.rig.activity === 'cigarette'
+            ? -1
+            : p.variantStyle % 2 === 0
+            ? 1
+            : -1;
+        const baseX = spot.x;
+        const baseZ = spot.strapZ + spot.railSide * gripArmSide * 0.16;
+        const baseYaw = spot.faceX > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+
+        // Smooth polite step-aside when the player walks close down the aisle!
+        let targetX = baseX;
+        let targetZ = baseZ;
+        let targetYaw = baseYaw;
+        let yieldingAmt = 0;
+
+        if (playerStandingInAisle && p.carIdx === playerCarIdx) {
+          const pdx = baseX - riderWalkX;
+          const pdz = baseZ - playerLocalZ;
+          const dist = Math.hypot(pdx, pdz);
+          if (dist < 1.55) {
+            const t = THREE.MathUtils.clamp((1.55 - dist) / 1.05, 0, 1);
+            yieldingAmt = t * t * (3 - 2 * t); // smooth cubic ease-in-out
+
+            // Tuck smoothly toward their handrail/bench side (clearing the aisle without clipping seated knees)
+            const tuckX = spot.railSide * 0.62;
+            const playerOnSameSide =
+              Math.sign(riderWalkX) === spot.railSide && Math.abs(riderWalkX) > 0.18;
+
+            if (playerOnSameSide) {
+              // If player hugs their side, smoothly step slightly along Z & toward opposite clearance
+              const zPushDir = pdz >= 0 ? 1 : -1;
+              targetX = THREE.MathUtils.lerp(baseX, spot.railSide * 0.56, yieldingAmt);
+              targetZ = baseZ + zPushDir * 0.36 * yieldingAmt;
+              // Gently angle torso sideways to let player slip by
+              targetYaw = baseYaw + spot.railSide * zPushDir * 0.52 * yieldingAmt;
+            } else {
+              // Standard polite subway step-back toward the handrail, opening up the center aisle!
+              const zShift = THREE.MathUtils.clamp(pdz * 0.24, -0.22, 0.22) * yieldingAmt;
+              targetX = THREE.MathUtils.lerp(baseX, tuckX, yieldingAmt);
+              targetZ = baseZ + zShift;
+              // Subtle shoulder turn glancing slightly toward the passing player
+              const sideTurn = pdz >= 0 ? -0.34 : 0.34;
+              targetYaw = baseYaw + spot.railSide * sideTurn * yieldingAmt;
+            }
+          }
+        }
+
+        const prevX = p.localX;
+        const prevZ = p.localZ;
+        const moveDamp = yieldingAmt > 0.05 ? 5.6 : 3.8;
+        p.localX = THREE.MathUtils.damp(p.localX, targetX, moveDamp, dt);
+        p.localZ = THREE.MathUtils.damp(p.localZ, targetZ, moveDamp, dt);
+        p.yaw = dampAngle(p.yaw, targetYaw, 5.2, dt);
+
+        const stepSpeed = Math.hypot(p.localX - prevX, p.localZ - prevZ) / Math.max(dt, 0.001);
+        if (stepSpeed > 0.06) {
+          p.walkCycle += dt * Math.min(2.2, stepSpeed) * 5.8;
+        }
 
         // Occasionally a standing passenger decides to stroll down the aisle to another open spot!
         p.strollTimer -= dt;
-        if (p.strollTimer <= 0 && !doorsOpen) {
+        if (p.strollTimer <= 0 && !doorsOpen && yieldingAmt < 0.1) {
           p.strollTimer = 14 + (i % 7) * 3.5;
-          // Try switching to another open standing spot in the same car for lively aisle movement!
           for (let k = 0; k < standSpots.length; k++) {
             const altIdx = (p.standSlotIdx + 1 + k) % standSpots.length;
             const alt = standSpots[altIdx];
@@ -1822,26 +2218,67 @@ export function buildMetroSystem(
 
         p.rig.root.position.set(p.localX, 0.88, p.localZ);
         p.rig.root.rotation.set(0, p.yaw, 0);
-        applyHumanPose(p.rig, {
-          mode: 'standing_strap',
-          elapsed,
-          phase: p.phase,
-          railSway,
-          windStrength: cabinWind,
-          variantStyle: p.variantStyle,
-        });
+
+        // Compute EXACT live bottom-handle position of the swaying hanging strap in rig.root local space!
+        const anchor = spot.strapAnchorIdx >= 0 ? strapAnchors[spot.strapAnchorIdx] : null;
+        const strapAng = anchor ? anchor.pivot.rotation.z : baseStrapSway;
+        const handleCarX = spot.railSide * 0.60 + Math.sin(strapAng) * STRAP_DROP_LEN;
+        const handleCarY = 2.94 - Math.cos(strapAng) * STRAP_DROP_LEN;
+        const handleCarZ = spot.strapZ;
+        const dx = handleCarX - p.localX;
+        const dz = handleCarZ - p.localZ;
+        const cosY = Math.cos(p.yaw);
+        const sinY = Math.sin(p.yaw);
+        const invH = 1 / Math.max(0.5, p.rig.heightScale);
+        strapTargetScratch.x = (dx * cosY - dz * sinY) * invH;
+        strapTargetScratch.y = (handleCarY - 0.88) * invH;
+        strapTargetScratch.z = (dx * sinY + dz * cosY) * invH;
+
+        // If actively sidestepping a noticeable distance away from the strap, step with smooth footwork;
+        // otherwise remain fluidly anchored to the swaying overhead strap while tucking neatly aside!
+        const horizDistToStrap = Math.hypot(dx, dz);
+        if (stepSpeed > 0.24 && horizDistToStrap > 0.56) {
+          applyHumanPose(p.rig, {
+            mode: 'walking',
+            elapsed,
+            phase: p.phase,
+            walkCycle: p.walkCycle,
+            windStrength: cabinWind + 0.14,
+            variantStyle: p.variantStyle,
+          });
+        } else {
+          applyHumanPose(p.rig, {
+            mode: 'standing_strap',
+            elapsed,
+            phase: p.phase,
+            railSway,
+            windStrength: cabinWind + stepSpeed * 0.22,
+            variantStyle: p.variantStyle,
+            strapTargetLocal: strapTargetScratch,
+          });
+        }
       } else if (p.state === 'strolling') {
         const spot = standSpots[p.standSlotIdx];
         const dz = spot.z - p.localZ;
+        let desiredAisleX = 0.0;
+        if (playerStandingInAisle && p.carIdx === playerCarIdx) {
+          const pdz = p.localZ - playerLocalZ;
+          if (Math.abs(pdz) < 1.75) {
+            const avoidT = THREE.MathUtils.clamp((1.75 - Math.abs(pdz)) / 1.15, 0, 1);
+            const avoidEase = avoidT * avoidT * (3 - 2 * avoidT);
+            const avoidSide = riderWalkX >= 0 ? -0.52 : 0.52;
+            desiredAisleX = avoidSide * avoidEase;
+          }
+        }
         if (Math.abs(dz) > 0.16) {
-          p.localX = THREE.MathUtils.damp(p.localX, 0.0, 5.5, dt);
+          p.localX = THREE.MathUtils.damp(p.localX, desiredAisleX, 5.5, dt);
           p.localZ += Math.sign(dz) * Math.min(Math.abs(dz), p.walkSpeed * 0.78 * dt);
-          p.yaw = dz > 0 ? 0 : Math.PI;
+          p.yaw = dampAngle(p.yaw, dz > 0 ? 0 : Math.PI, 7.5, dt);
           p.walkCycle += dt * p.walkSpeed * 5.2;
         } else {
           const dx = spot.x - p.localX;
           p.localX += Math.sign(dx) * Math.min(Math.abs(dx), p.walkSpeed * 0.75 * dt);
-          p.yaw = dx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          p.yaw = dampAngle(p.yaw, dx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5, 7.5, dt);
           p.walkCycle += dt * p.walkSpeed * 5.2;
           if (Math.abs(spot.x - p.localX) < 0.12) {
             p.state = 'standing';
@@ -2055,6 +2492,18 @@ export function buildMetroSystem(
       }
     }
 
+    // Animate Baristas & Waiting Hall commuters inside the 8 Complex Station Halls!
+    for (let c = 0; c < complexStationNpcs.length; c++) {
+      const npc = complexStationNpcs[c];
+      applyHumanPose(npc.rig, {
+        mode: npc.mode,
+        elapsed,
+        phase: npc.phase,
+        windStrength: 0.05,
+        variantStyle: c,
+      });
+    }
+
     // Animate sliding station doors & 44 rigged onboard passengers when riding!
     if (riderActive) {
       const tr = trains[riddenTrainIdx];
@@ -2069,6 +2518,32 @@ export function buildMetroSystem(
       }
       const spdRatio = Math.min(1, tr.speed / Math.max(0.001, tr.maxSpeed));
       updateTrainPassengers(dt, elapsed, spdRatio, tr.doorsOpen, tr.currentStationIdx);
+
+      // Animate classic scrolling red dot-matrix LED stop-name signage inside all 3 cars!
+      ledScrollPx += dt * 162;
+      ledTickAccum += dt;
+      ledTickerMat.emissiveIntensity = 2.15 + nightFactor * 0.55;
+      const stInfo = findNextStation(tr.t);
+      const nextSpec = stationPositions[stInfo.idx]?.spec;
+      const nextCode = nextSpec?.code ?? 'STN-1';
+      const nextStopName = `${nextCode} ${(nextSpec?.name ?? 'ARCHIPELAGO RING').toUpperCase()}`;
+      let ledMsg: string;
+      if (tr.doorsOpen && tr.currentStationIdx >= 0) {
+        const curSpec = stationPositions[tr.currentStationIdx]?.spec;
+        const curStopName = `${curSpec?.code ?? nextCode} ${(curSpec?.name ?? nextStopName).toUpperCase()}`;
+        const followingSpec =
+          stationPositions[(tr.currentStationIdx + 1) % stationPositions.length]?.spec;
+        const followingName = `${followingSpec?.code ?? ''} ${(followingSpec?.name ?? nextStopName).toUpperCase()}`.trim();
+        ledMsg = `>>> ARRIVING AT: ${curStopName}  •  DOORS OPEN  •  КАФЕ COFFEE & WAITING HALL ON PLATFORM  •  NEXT STOP: ${followingName} >>>`;
+      } else if (stInfo.distM <= 210) {
+        const nextCyr = nextSpec?.cyrillic ? ` (${nextSpec.cyrillic.toUpperCase()})` : '';
+        ledMsg = `>>> NEXT STOP / ARRIVING AT: ${nextStopName}${nextCyr}  •  DOORS OPEN ON LEFT  •  WATCH THE GAP >>>`;
+      } else {
+        const nextCyr = nextSpec?.cyrillic ? ` · ${nextSpec.cyrillic.toUpperCase()}` : '';
+        const nextDist = nextSpec?.district ? ` · ${nextSpec.district.toUpperCase()}` : '';
+        ledMsg = `>>> NEXT STOP: ${nextStopName}${nextCyr}${nextDist}  •  GRAND ARCHIPELAGO SUBWAY LINE  •  HOLD HANDRAILS >>>`;
+      }
+      renderLedTickerFrame(ledMsg);
     }
 
     for (let s = 0; s < stationHasTrainFlags.length; s++) {
@@ -2131,20 +2606,32 @@ export function buildMetroSystem(
 
       const trainDockedHere = stationHasTrainFlags[s];
 
-      // 1. Elevated platform deck (lx in [-8.4, -1.9], lz in [-25.8, 25.8])
+      // 1. Platform deck + attached 36m x 24m Concourse Hall (Coffee Area & Waiting Hall!)
       if (lx >= -8.4 && lx <= -1.9 && Math.abs(lz) <= 25.8) {
         return {
           onStation: true,
           floorY: sp.pos.y + 0.36,
           underShelter: true,
           stationIdx: s,
-          stationName: sp.spec.name,
+          stationName: `${sp.spec.code} · ${sp.spec.name}`,
           nearOpenTrainDoor: trainDockedHere && lx > -4.2 && Math.abs(lz) < 22.0,
         };
       }
 
+      // 1B. Enterable 36m x 24m Complex Station Concourse Hall (Coffee Area КАФЕ + Waiting Hall on +X side of track!)
+      if (lx >= 2.0 && lx <= 24.4 && Math.abs(lz) <= 18.2) {
+        return {
+          onStation: true,
+          floorY: sp.pos.y + 0.85,
+          underShelter: true,
+          stationIdx: s,
+          stationName: `${sp.spec.code} · ${sp.spec.name} (КАФЕ & Waiting Hall)`,
+          nearOpenTrainDoor: trainDockedHere && lx < 4.5 && Math.abs(lz) < 16.0,
+        };
+      }
+
       // 2. Inclined escalator / stair ramp connecting elevated platform down to street pavilion!
-      if (lx >= -11.9 && lx < -8.2 && Math.abs(lz) <= 2.35) {
+      if (sp.pos.y > 2.2 && lx >= -11.9 && lx < -8.2 && Math.abs(lz) <= 2.35) {
         const t = THREE.MathUtils.clamp((-8.2 - lx) / 3.7, 0, 1);
         const rampY = THREE.MathUtils.lerp(sp.pos.y + 0.36, 0.35, t);
         return {
@@ -2152,19 +2639,19 @@ export function buildMetroSystem(
           floorY: rampY,
           underShelter: true,
           stationIdx: s,
-          stationName: sp.spec.name,
+          stationName: `${sp.spec.code} · ${sp.spec.name}`,
           nearOpenTrainDoor: false,
         };
       }
 
       // 3. Street-level glass entrance pavilion (open street doorway on -X side!)
-      if (lx >= -18.2 && lx < -10.5 && Math.abs(lz) <= 6.0) {
+      if (sp.pos.y > 2.2 && lx >= -18.2 && lx < -10.5 && Math.abs(lz) <= 6.0) {
         return {
           onStation: true,
           floorY: 0.35,
           underShelter: true,
           stationIdx: s,
-          stationName: sp.spec.name,
+          stationName: `${sp.spec.code} · ${sp.spec.name}`,
           nearOpenTrainDoor: false,
         };
       }
